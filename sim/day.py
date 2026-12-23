@@ -85,7 +85,8 @@ EVENTS = [
     {"at": "08:10", "kind": "staff", "actor": "daniel-reed", "title": "Start of day: sales manager",
      "goal": "Start your day. Read Victor's note and deal with the discount approval waiting for you."},
     {"at": "08:10", "kind": "staff", "actor": "elena-popescu", "title": "Start of day: aftersales manager",
-     "goal": "Start your day. Read Victor's note and decide the warranty and goodwill approvals waiting for you."},
+     "goal": "Start your day. Read Victor's note, decide the warranty and goodwill approvals waiting for you, and "
+             "tell whoever asked for them what you decided, so they can send the claims to BMW today."},
     {"at": "08:15", "kind": "staff", "actor": "tom-becker", "title": "M4 customer wants 10% off",
      "goal": "Start your day. Your M4 customer wants 10% off or he walks. Look at the deal and do what the "
              "rules allow to keep him."},
