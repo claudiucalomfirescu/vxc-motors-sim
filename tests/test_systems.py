@@ -309,7 +309,7 @@ class ClaimsTest(unittest.TestCase):
                              ("goodwill_decision", {"decision": "approved", "bmw_share_pct": 100, "reason": "loyal customer",
                                                     "decided_by": "bmw-goodwill (session y)"})):
             stub = lambda actor, request, facts, answer=answer: (self.asked.append((request, facts)), answer)[1]  # noqa: E731
-            patch = mock.patch.object(bmw, name, stub, create=True)
+            patch = mock.patch.object(bmw, name, stub)
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -331,6 +331,7 @@ class ClaimsTest(unittest.TestCase):
         self.assertTrue(facts["bulletins"] and facts["warranty"])
         with self.assertRaisesRegex(ToolError, "already exists"):
             self.claim(self.car(True), "J-90001")
+        self.assertEqual(len(self.asked), 1)       # a duplicate is refused before BMW's agent is asked
 
     def test_hard_limits_do_not_reach_the_agent(self):
         self.assertIn("warranty ended", self.claim(self.car(False), "J-90002")["reason"])
@@ -359,7 +360,7 @@ class ClaimsTest(unittest.TestCase):
 
     def test_an_unusable_answer_leaves_the_claim_waiting(self):
         from agents import bmw
-        with mock.patch.object(bmw, "warranty_decision", lambda *_: {"decision": "sure, why not"}, create=True):
+        with mock.patch.object(bmw, "warranty_decision", lambda *_: {"decision": "sure, why not"}):
             self.assertEqual(self.claim(self.car(True, 1), "J-90007")["status"], "submitted")
 
 
