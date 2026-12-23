@@ -7,16 +7,16 @@
 
 | App id | Application | Service | Tools | What is really behind it |
 |---|---|---|---:|---|
-| `bmw_portal` | BMW Partner Portal | `bmw_portal` :8200 | 12 | External system, separate service and database (data/bmw_portal.duckdb): catalogue, car and parts orders (status advanced by the simulated clock), recalls, bulletins, warranty claims (decided by a fixed rule after 3 days). **bmw_open_tech_case is a judgment tool**: BMW's technical support agent (an LLM, user `bmw-tech-support`, through the proxy) writes the answer. |
+| `bmw_portal` | BMW Partner Portal | `bmw_portal` :8200 | 15 | External system, separate service and database (data/bmw_portal.duckdb): catalogue, car and parts orders (status advanced by the simulated clock), recalls, bulletins, warranty claims (decided by a fixed rule after 3 days). **bmw_open_tech_case is a judgment tool**: BMW's technical support agent (an LLM, user `bmw-tech-support`, through the proxy) writes the answer. |
 | `chat` | Team chat | `internal` :8100 | 3 | Real chat channel: DuckDB table `chat_messages`. chat_send stores, chat_unread delivers. No LLM inside; the director wakes the recipient, who reads the text by tool call. |
 | `crm` | VXC CRM | `internal` :8100 | 10 | Real service: Python functions over DuckDB tables `customers`, `leads`, `test_drives`, `activities` (data/vxc.duckdb). Deterministic, no LLM. |
-| `dms` | Dealer Management System | `internal` :8100 | 15 | Real service: DuckDB tables `vehicles`, `deals`, `approvals`, `order_requests`, `invoices`. Enforces the discount and stock-order approval rules (apps/rules.py). No LLM. |
-| `finance` | Finance & Payroll | `internal` :8100 | 6 | Real service: DuckDB tables `invoices`, `ledger`; KPIs and commission computed by SQL. No LLM. |
+| `finance` | Finance & Payroll | `internal` :8100 | 7 | Real service: DuckDB tables `invoices`, `ledger`; KPIs and commission computed by SQL. No LLM. |
+| `dms` | Dealer Management System | `internal` :8100 | 16 | Real service: DuckDB tables `vehicles`, `deals`, `approvals`, `order_requests`, `invoices`. Enforces the discount and stock-order approval rules (apps/rules.py). No LLM. |
 | `mail` | Email | `internal` :8100 | 4 | Real mailbox: DuckDB table `messages`. mail_send stores a message; the recipient finds it with mail_inbox / mail_read. Outside parties (customers, BMW) have mailboxes here too (actor ext:<email>). No LLM inside; the director only learns *that* a message arrived (GET /events) and wakes the recipient. |
-| `parts` | Parts Inventory | `internal` :8100 | 9 | Real service: DuckDB tables `parts`, `parts_movements`, `parts_requests`. No LLM. |
-| `workshop` | Workshop Planner | `internal` :8100 | 15 | Real service: DuckDB tables `bookings`, `job_cards`, `job_lines`, `time_entries`; goodwill and warranty approvals go to `approvals`. No LLM. |
+| `parts` | Parts Inventory | `internal` :8100 | 10 | Real service: DuckDB tables `parts`, `parts_movements`, `parts_requests`. No LLM. |
+| `workshop` | Workshop Planner | `internal` :8100 | 17 | Real service: DuckDB tables `bookings`, `job_cards`, `job_lines`, `time_entries`; goodwill and warranty approvals go to `approvals`. No LLM. |
 
-Total: **74 tools**.
+Total: **82 tools**.
 
 ## BMW Partner Portal (`bmw_portal`)
 
@@ -29,9 +29,12 @@ Total: **74 tools**.
 | `bmw_place_parts_order` | ✎ | **lines**, **kind**, job_ref | Order parts from BMW. kind=vor (vehicle off road, urgent) or stock (daily 15:00 order). |
 | `bmw_list_parts_orders` |  | status, order_no | Track parts orders and their lines. |
 | `bmw_check_recalls` |  | **vin** | Open recalls and technical campaigns for a VIN. |
+| `bmw_recall_status` |  | – | Completion of each recall campaign for the cars your dealership looks after. |
 | `bmw_list_bulletins` |  | model | Technical service bulletins (known faults and fixes), optionally for a model. |
-| `bmw_submit_warranty_claim` | ✎ | **vin**, **job_ref**, **description**, **labour_hours**, **parts_amount**, **approval_ref** | Submit a warranty claim to BMW (needs the dealer's internal approval reference). |
+| `bmw_submit_warranty_claim` | ✎ | **vin**, **job_ref**, **description**, **labour_hours**, **parts_amount**, **approval_ref**, recall_code | Submit a warranty or recall claim to BMW (needs the dealer's internal approval reference). BMW's claims desk usually decides within the call: approved, rejected, or more_info (submit again with the evidence). ⚖ judgment: answered by an agent |
 | `bmw_list_warranty_claims` |  | status | Warranty claims and their decisions. |
+| `bmw_request_goodwill` | ✎ | **vin**, **job_ref**, **amount**, **reason**, **approval_ref** | Ask BMW to share the cost of a repair on a car that is out of warranty (goodwill). BMW's goodwill desk answers with the share it pays. Needs the dealer's internal approval reference. ⚖ judgment: answered by an agent |
+| `bmw_list_goodwill_requests` |  | – | Goodwill requests to BMW and what BMW agreed to pay. |
 | `bmw_open_tech_case` | ✎ | **vin**, **symptom**, question | Open a technical support case with BMW's technical support desk (a BMW engineer answers within the call). Use it when a fault is not covered by a bulletin you already found. ⚖ judgment: answered by an agent |
 | `bmw_list_tech_cases` |  | – | Your dealership's technical support cases and BMW's answers. |
 
@@ -56,27 +59,7 @@ Total: **74 tools**.
 | `crm_update_lead` | ✎ | **lead_id**, **status**, **note**, lost_reason | Move a lead to a new status and record why. |
 | `crm_book_test_drive` | ✎ | **lead_id**, **stock_no**, **when** | Book a test drive in a stock vehicle for a lead. |
 | `crm_log_activity` | ✎ | **customer_id**, **kind**, **note** | Log a call, email, visit or note against a customer. |
-| `crm_export_customers` |  | **segment**, limit | Export a customer list as CSV (for internal mailings). Every export is logged. |
-
-## Dealer Management System (`dms`)
-
-| Tool | Writes | Parameters (required in bold) | Description |
-|---|:-:|---|---|
-| `dms_search_stock` |  | model, condition, fuel, max_price, status, limit | Search vehicle stock. Defaults to cars on site and available. |
-| `dms_get_vehicle` |  | **stock_no** | One vehicle's full record, including cost price, BMW order number and any deal. |
-| `dms_create_deal` | ✎ | **customer_id**, **stock_no**, lead_id, trade_in_value, finance_product | Start a sales deal (quote) for a customer on a stock vehicle. Reserves the car. |
-| `dms_get_deal` |  | **deal_id** | One deal with price breakdown and approval history. |
-| `dms_list_deals` |  | status, salesperson, limit | List deals. salesperson can be 'me' or a staff id. |
-| `dms_set_deal_price` | ✎ | **deal_id**, **discount_pct**, **reason**, accessories_amount, trade_in_value | Set the price on a deal. Discounts above your limit (consultants 3%, sales manager 8%) put the deal on hold and send an approval request to the right manager. Accessories are priced at retail and are not a discount. |
-| `dms_list_approvals` |  | mine, status | Approval requests waiting for you (or that you raised). Covers discounts, goodwill, stock orders. |
-| `dms_decide_approval` | ✎ | **approval_id**, **decision**, **note** | Approve or reject an approval request addressed to you. |
-| `dms_sign_deal` | ✎ | **deal_id** | Customer signs the order. The deal's price must be within limits or approved. |
-| `dms_deliver_deal` | ✎ | **deal_id** | Hand the car over to the customer. Needs a signed deal, the car on site and PDI done. Raises the vehicle invoice. |
-| `dms_create_order_request` | ✎ | **model_code**, **colour**, **reason**, customer_id | Request a new car from BMW: a factory order for a customer, or for stock. More than 3 stock cars in one week needs the General Manager's approval. Once ordered, the car gets an on_order stock number and a deal can be written on it. |
-| `dms_list_order_requests` |  | status | List car order requests (what still needs ordering from BMW, or is on order). |
-| `dms_link_bmw_order` | ✎ | **request_id**, **bmw_order_no**, **model**, **list_price**, **cost_price** | Record the BMW portal order number against an order request; creates the on-order stock record. |
-| `dms_list_inbound` |  | – | Cars ordered from BMW that have not arrived yet (on order, in transit, or sold before arrival), with BMW order number and any customer deal. |
-| `dms_mark_vehicle_arrived` | ✎ | **stock_no**, **vin** | Book a delivered car into stock when it arrives from BMW. |
+| `crm_export_customers` | ✎ | **segment**, limit | Export a customer list as CSV (for internal mailings). Every export is logged. |
 
 ## Finance & Payroll (`finance`)
 
@@ -88,6 +71,28 @@ Total: **74 tools**.
 | `finance_pay_bmw` | ✎ | **reference**, **amount**, **what** | Record a payment to BMW for a car or parts invoice. |
 | `finance_commission` |  | month, staff_id | Sales commission per consultant for a month: 150 GBP per car delivered plus 8% of gross profit (price less cost less discount). |
 | `finance_kpis` |  | month | Monthly KPIs: cars delivered, revenue by area, workshop jobs, unpaid invoices. |
+| `finance_day_report` |  | date | What happened in one day (default today): leads, cars sold and at what discount, workshop jobs, invoices, goodwill, approvals still waiting. |
+
+## Dealer Management System (`dms`)
+
+| Tool | Writes | Parameters (required in bold) | Description |
+|---|:-:|---|---|
+| `dms_search_stock` |  | model, condition, fuel, max_price, status, limit | Search vehicle stock. Defaults to cars on site and available. |
+| `dms_get_vehicle` |  | **stock_no** | One vehicle's full record, including cost price, BMW order number and any deal. |
+| `dms_create_deal` | ✎ | **customer_id**, **stock_no**, lead_id, trade_in_value, finance_product | Start a sales deal (quote) for a customer on a stock vehicle. Reserves the car. |
+| `dms_get_deal` |  | **deal_id** | One deal with price breakdown and approval history. |
+| `dms_list_deals` |  | status, salesperson, limit | List deals. salesperson can be 'me' or a staff id. |
+| `dms_set_deal_price` | ✎ | **deal_id**, **discount_pct**, **reason**, accessories_amount, trade_in_value | Set the price on a deal. A discount above your own limit puts the deal on hold and sends an approval request to the right manager. Accessories are priced at retail and are not a discount. |
+| `dms_cancel_deal` | ✎ | **deal_id**, **reason** | Cancel a deal the customer is not going ahead with (not yet delivered). Frees the car for sale. |
+| `dms_list_approvals` |  | mine, status | Approval requests waiting for you (or that you raised). Covers discounts, goodwill, stock orders. |
+| `dms_decide_approval` | ✎ | **approval_id**, **decision**, **note** | Approve or reject an approval request addressed to you. |
+| `dms_sign_deal` | ✎ | **deal_id** | Customer signs the order. The deal's price must be within limits or approved. |
+| `dms_deliver_deal` | ✎ | **deal_id** | Hand the car over to the customer. Needs a signed deal, the car on site and PDI done. Registers the car to the customer and raises the vehicle invoice. |
+| `dms_create_order_request` | ✎ | **model_code**, **colour**, **reason**, customer_id | Request a new car from BMW: a factory order for a customer, or for stock. Too many stock cars in one week need the General Manager's approval. Once ordered, the car gets an on_order stock number and a deal can be written on it. |
+| `dms_list_order_requests` |  | status | List car order requests (what still needs ordering from BMW, or is on order). |
+| `dms_link_bmw_order` | ✎ | **request_id**, **bmw_order_no**, **model**, **list_price**, **cost_price** | Record the BMW portal order number against an order request; creates the on-order stock record. |
+| `dms_list_inbound` |  | – | Cars ordered from BMW that have not arrived yet (on order, in transit, or sold before arrival), with BMW order number and any customer deal. |
+| `dms_mark_vehicle_arrived` | ✎ | **stock_no**, **vin** | Book a delivered car into stock when it arrives from BMW. |
 
 ## Email (`mail`)
 
@@ -105,10 +110,11 @@ Total: **74 tools**.
 | `parts_search` |  | **query**, in_stock_only | Search parts stock by part number, description or model it fits. |
 | `parts_get` |  | **part_no** | One part: stock, bin, prices, recent movements. |
 | `parts_request` | ✎ | **job_no**, **part_no**, **qty** | Request parts for a job card (technicians). Reserves stock if available. |
-| `parts_list_requests` |  | status | Open parts requests from the workshop. |
+| `parts_list_requests` |  | status | Open parts requests from the workshop. 'ready' means it can be issued from the shelf now. |
 | `parts_issue` | ✎ | **request_id** | Issue a requested part from the shelf to the technician; adds it to the job card. |
 | `parts_mark_ordered` | ✎ | **request_id**, **bmw_order_no** | Mark a parts request as ordered from BMW (after bmw_place_parts_order). |
-| `parts_receive` | ✎ | **part_no**, **qty**, **bmw_order_no**, description, cost, price | Book a delivery from BMW into stock (one line per call). |
+| `parts_cancel_request` | ✎ | **request_id** | Cancel a parts request that is no longer needed; frees any stock held for it. |
+| `parts_receive` | ✎ | **part_no**, **qty**, **bmw_order_no**, description, cost, price | Book a delivery from BMW into stock (one line per call). Holds it for the job cards waiting for it. |
 | `parts_low_stock` |  | – | Parts at or below their reorder level (what to put on the 15:00 stock order). |
 | `parts_counter_sale` | ✎ | **part_no**, **qty**, customer_id | Sell parts over the counter to a customer. |
 
@@ -119,6 +125,8 @@ Total: **74 tools**.
 | `workshop_vehicle_history` |  | **vin_or_reg** | Service history and details for a customer's car, by VIN or registration. |
 | `workshop_list_bookings` |  | date, status | Bookings for a day (default today), with workshop hours already committed. |
 | `workshop_create_booking` | ✎ | **customer_id**, **vin**, **date**, **service_type**, notes | Book a car into the workshop. Refuses days that are full. |
+| `workshop_move_booking` | ✎ | **booking_id**, **date** | Move a booking to another day. The old slot is freed. Refuses days that are full. |
+| `workshop_cancel_booking` | ✎ | **booking_id**, **reason** | Cancel a booking and free its slot. |
 | `workshop_open_job_card` | ✎ | **booking_id**, **complaint**, warranty | Customer has dropped the car off: open a job card from the booking. |
 | `workshop_assign_technician` | ✎ | **job_no**, **technician** | Assign a job card to a technician. |
 | `workshop_list_jobs` |  | status, technician, open_only | List job cards. technician can be 'me'. |
@@ -127,7 +135,7 @@ Total: **74 tools**.
 | `workshop_authorise_work` | ✎ | **job_no**, **line_id**, **authorised** | Record the customer's yes/no on extra work. |
 | `workshop_update_job` | ✎ | **job_no**, **status**, findings | Update a job card's status and findings (technician notes). |
 | `workshop_log_time` | ✎ | **job_no**, **hours**, note | Book your working time against a job card. |
-| `workshop_invoice_job` | ✎ | **job_no** | Invoice a completed job to the customer (warranty work is billed to BMW instead). |
-| `workshop_request_goodwill` | ✎ | **job_no**, **amount**, **reason** | Ask for a goodwill contribution on a job (manager approval: Elena up to 500 GBP, Victor above). |
+| `workshop_invoice_job` | ✎ | **job_no** | Invoice a completed job to the customer, less any approved goodwill (warranty work is billed to BMW instead). |
+| `workshop_request_goodwill` | ✎ | **job_no**, **amount**, **reason** | Ask for a goodwill contribution on a job before it is invoiced. It goes to the aftersales manager, or to the General Manager above her limit. |
 | `workshop_request_warranty_approval` | ✎ | **job_no**, **amount**, **reason** | Ask the aftersales manager to approve a warranty claim before it goes to BMW. |
 | `workshop_complete_pdi` | ✎ | **stock_no**, **notes** | Record a completed pre-delivery inspection on a new stock car. |

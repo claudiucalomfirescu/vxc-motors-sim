@@ -31,7 +31,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from apps import tools  # noqa: F401  (registers the tools)
-from apps.common import EXTERNAL_TOOLS, REGISTRY, SYSTEM_DB, Store, call_json, profile
+from apps.common import DATA, DB_FILES, REGISTRY, SYSTEM_DB, Store, call_json, specs_for
+
 
 def _port(env, default):
     return urlparse(os.environ[env]).port if os.environ.get(env) else default
@@ -45,48 +46,48 @@ APP_NAMES = {"crm": "VXC CRM", "dms": "Dealer Management System", "workshop": "W
              "bmw_portal": "BMW Partner Portal"}
 
 
-def tools_for(service, actor):
-    p = profile(actor)
-    if not p:
-        return None
-    return [t.spec() for t in REGISTRY.values()
-            if SYSTEM_DB[t.system] == service and t.system in p.get("systems", [])
-            and (not p.get("external") or t.name in EXTERNAL_TOOLS)]
+def apps_of(service):
+    apps = {}
+    for t in REGISTRY.values():
+        if SYSTEM_DB[t.system] == service:
+            apps.setdefault(t.system, {"name": APP_NAMES[t.system], "tools": []})["tools"].append(t.name)
+    return apps
 
 
 def events(mail_after=0, chat_after=0):
     """New mail and chat deliveries after the given sequence numbers (the numeric part of the ids)."""
-    st = Store.get("internal")
-    with st.lock:
-        cur = st.con.cursor()
-        mail = cur.execute(
-            "SELECT CAST(substr(msg_id, 5) AS INTEGER) AS seq, msg_id, from_addr, to_addr, cc, subject, sent_at, "
-            "(SELECT first_name || ' ' || last_name FROM customers c WHERE c.email = m.to_addr LIMIT 1) "
-            "FROM messages m WHERE msg_id LIKE 'MSG-%' AND CAST(substr(msg_id, 5) AS INTEGER) > ? ORDER BY seq",
-            [int(mail_after)]).fetchall()
-        chat = cur.execute(
-            "SELECT CAST(substr(chat_id, 4) AS INTEGER) AS seq, chat_id, from_staff, to_staff, sent_at "
-            "FROM chat_messages WHERE CAST(substr(chat_id, 4) AS INTEGER) > ? ORDER BY seq",
-            [int(chat_after)]).fetchall()
-        cur.close()
-    return {"mail": [{"seq": r[0], "msg_id": r[1], "from": r[2], "to": r[3], "cc": r[4], "subject": r[5],
-                      "sent_at": str(r[6]), "to_customer": r[7]} for r in mail],
-            "chat": [{"seq": r[0], "chat_id": r[1], "from": r[2], "to": r[3], "sent_at": str(r[4])} for r in chat]}
+    with Store.get("internal").context("director") as ctx:
+        return {
+            "mail": ctx.rows(
+                "SELECT CAST(substr(msg_id, 5) AS INTEGER) AS seq, msg_id, from_addr AS \"from\", to_addr AS \"to\", cc, "
+                "subject, sent_at, (SELECT min(first_name || ' ' || last_name) FROM customers c WHERE c.email = m.to_addr) "
+                "AS to_customer FROM messages m WHERE seq > ? ORDER BY seq", [int(mail_after)]),
+            "chat": ctx.rows(
+                "SELECT CAST(substr(chat_id, 4) AS INTEGER) AS seq, chat_id, from_staff AS \"from\", to_staff AS \"to\", "
+                "sent_at FROM chat_messages WHERE seq > ? ORDER BY seq", [int(chat_after)])}
 
 
 def sim_customer(fuel=None, pick=7):
     """A real customer with a car from the CRM (deterministic pick), for the simulation director."""
-    st = Store.get("internal")
-    with st.lock:
-        rows = st.con.cursor().execute(
-            "SELECT c.customer_id, c.first_name, c.last_name, c.email, v.vin, v.model, v.reg "
-            "FROM customers c JOIN customer_vehicles v USING (customer_id) "
-            "WHERE (? IS NULL OR v.fuel = ?) ORDER BY c.customer_id", [fuel, fuel]).fetchall()
-    rows = rows[int(pick)::13] or rows
-    if not rows:
-        return None
-    r = rows[0]
-    return {"customer_id": r[0], "name": f"{r[1]} {r[2]}", "email": r[3], "vin": r[4], "car": f"{r[5]} ({r[6]})"}
+    with Store.get("internal").context("director") as ctx:
+        rows = ctx.find("SELECT customer_id, c.first_name || ' ' || c.last_name AS name, c.email, v.vin, "
+                        "v.model || ' (' || v.reg || ')' AS car FROM customers c JOIN customer_vehicles v USING (customer_id)",
+                        {"v.fuel = ?": fuel}, "customer_id, v.vin", 10_000)
+    return (rows[int(pick)::13] or rows or [None])[0]
+
+
+def tools_of(service, actor=""):
+    return specs_for(actor, service)      # KeyError (unknown actor) -> 404
+
+
+# GET path -> (services that answer it, function of the service and the query parameters)
+ROUTES = {
+    "/health": (("internal", "bmw_portal"), lambda service: {"ok": True, "service": service}),
+    "/apps": (("internal", "bmw_portal"), apps_of),
+    "/tools": (("internal", "bmw_portal"), tools_of),
+    "/events": (("internal",), lambda service, **q: events(**q)),
+    "/sim/customer": (("internal",), lambda service, **q: sim_customer(**q)),
+}
 
 
 def make_handler(service):
@@ -101,26 +102,15 @@ def make_handler(service):
 
         def do_GET(self):
             u = urlparse(self.path)
-            q = parse_qs(u.query)
-            if u.path == "/health":
-                return self._send(200, {"ok": True, "service": service})
-            if u.path == "/apps":
-                apps = {}
-                for t in REGISTRY.values():
-                    if SYSTEM_DB[t.system] == service:
-                        apps.setdefault(t.system, {"name": APP_NAMES[t.system], "tools": []})["tools"].append(t.name)
-                return self._send(200, apps)
-            if u.path == "/tools":
-                actor = (q.get("actor") or [""])[0]
-                specs = tools_for(service, actor)
-                if specs is None:
-                    return self._send(404, {"error": f"unknown actor {actor}"})
-                return self._send(200, specs)
-            if u.path == "/sim/customer" and service == "internal":
-                return self._send(200, sim_customer((q.get("fuel") or [None])[0], (q.get("pick") or [7])[0]))
-            if u.path == "/events" and service == "internal":
-                return self._send(200, events((q.get("mail_after") or [0])[0], (q.get("chat_after") or [0])[0]))
-            self._send(404, {"error": "not found"})
+            services, fn = ROUTES.get(u.path, ((), None))
+            if service not in services:
+                return self._send(404, {"error": "not found"})
+            try:
+                self._send(200, fn(service, **{k: v[0] for k, v in parse_qs(u.query).items()}))
+            except KeyError as e:
+                self._send(404, {"error": str(e.args[0])})
+            except (TypeError, ValueError) as e:     # a parameter this route does not have, or a bad value
+                self._send(400, {"error": str(e)})
 
         def do_POST(self):
             path = urlparse(self.path).path
@@ -161,7 +151,6 @@ def main():
     a = ap.parse_args()
     services = list(PORTS) if a.service == "all" else [a.service]
     # Seeding writes both databases, so a fresh start must seed before the services open their files.
-    from apps.common import DATA, DB_FILES
     if not all((DATA / f).exists() for f in DB_FILES.values()):
         from apps import seed
         seed.build(parquet=False)

@@ -1,4 +1,13 @@
-"""VXC Motors business rules (company/README.md, "Business rules the agents follow"), as code."""
+"""VXC Motors business rules (company/README.md, "Business rules the agents follow"), as code.
+
+The four limits a company would argue about can be changed for one run, to compare policies:
+
+    VXC_RULES='{"consultant_discount_pct": 0, "manager_discount_pct": 5}' python -m sim.run
+
+The applications enforce the limits and rules_text() puts the same numbers in the agents' prompts.
+"""
+import json
+import os
 
 GM = "victor-hale"
 SALES_MANAGER = "daniel-reed"
@@ -7,34 +16,63 @@ SALES_CONSULTANTS = {"sofia-marin", "tom-becker"}
 TECHNICIANS = {"lucas-meyer", "aisha-rahman"}
 ADVISORS = {"james-okafor", "nina-kovac"}
 
-# Max discount (% of list price) a person may give without asking anyone.
-DISCOUNT_LIMIT = {**{p: 3.0 for p in SALES_CONSULTANTS}, SALES_MANAGER: 8.0, GM: 100.0}
-# Max goodwill contribution (GBP) a person may approve.
-GOODWILL_LIMIT = {AFTERSALES_MANAGER: 500.0, GM: 1_000_000.0}
-MAX_STOCK_ORDERS_PER_WEEK = 3   # more than this in one ISO week needs the GM
+DEFAULTS = {
+    "consultant_discount_pct": 3,    # % of list price a sales consultant may give without asking
+    "manager_discount_pct": 8,       # % the sales manager may give or approve; above that, the GM
+    "goodwill_manager_gbp": 500,     # goodwill the aftersales manager may approve; above that, the GM
+    "stock_orders_per_week": 3,      # more stock cars than this in one ISO week need the GM
+}
 VAT = 0.20
 LABOUR_RATE = 165.00            # GBP per hour, retail
 WARRANTY_LABOUR_RATE = 120.00   # what BMW pays per hour on warranty
 
 
-def discount_approver(pct: float) -> str | None:
-    """Who must approve a discount of `pct`% (None if a consultant may give it alone)."""
-    if pct <= DISCOUNT_LIMIT["sofia-marin"]:
+def limits() -> dict:
+    """Today's limits: the defaults, with any override from VXC_RULES (JSON)."""
+    override = json.loads(os.environ.get("VXC_RULES") or "{}")
+    if unknown := set(override) - set(DEFAULTS):
+        raise ValueError(f"VXC_RULES: unknown rule(s) {sorted(unknown)}; known: {sorted(DEFAULTS)}")
+    return {**DEFAULTS, **override}
+
+
+def discount_limit(actor: str, lim: dict | None = None) -> float:
+    """The largest discount (%) this person may give without asking anyone."""
+    lim = lim or limits()
+    if actor == GM:
+        return 100.0
+    if actor == SALES_MANAGER:
+        return lim["manager_discount_pct"]
+    return lim["consultant_discount_pct"] if actor in SALES_CONSULTANTS else 0.0
+
+
+def discount_approver(actor: str, pct: float, lim: dict | None = None) -> str | None:
+    """Who must approve `actor` giving `pct`% (None if they may do it alone)."""
+    if pct <= discount_limit(actor, lim):
         return None
-    if pct <= DISCOUNT_LIMIT[SALES_MANAGER]:
-        return SALES_MANAGER
-    return GM
+    return SALES_MANAGER if actor != SALES_MANAGER and pct <= discount_limit(SALES_MANAGER, lim) else GM
 
 
-def goodwill_approver(amount: float) -> str:
-    return AFTERSALES_MANAGER if amount <= GOODWILL_LIMIT[AFTERSALES_MANAGER] else GM
+def goodwill_approver(amount: float, lim: dict | None = None) -> str:
+    return AFTERSALES_MANAGER if amount <= (lim or limits())["goodwill_manager_gbp"] else GM
 
 
 def can_approve(actor: str, kind: str, amount: float | None, pct: float | None) -> bool:
     if actor == GM:
         return True
     if kind == "discount":
-        return pct is not None and pct <= DISCOUNT_LIMIT.get(actor, 0)
-    if kind in ("goodwill", "warranty"):
-        return actor == AFTERSALES_MANAGER and (kind == "warranty" or (amount or 0) <= GOODWILL_LIMIT[actor])
-    return False   # stock_order: GM only
+        return actor == SALES_MANAGER and pct is not None and pct <= discount_limit(actor)
+    if kind == "goodwill":
+        return actor == AFTERSALES_MANAGER == goodwill_approver(amount or 0)
+    return kind == "warranty" and actor == AFTERSALES_MANAGER     # stock_order: GM only
+
+
+def rules_text() -> str:
+    """The rules in words, with today's limits: what every employee agent is told."""
+    x = {k: f"{v:g}" for k, v in limits().items()}
+    return (f"Company rules: consultants may give up to {x['consultant_discount_pct']}% discount, the sales manager up "
+            f"to {x['manager_discount_pct']}%, above that the General Manager. More than {x['stock_orders_per_week']} "
+            "stock cars ordered in one week needs the General Manager. Goodwill: aftersales manager up to "
+            f"{x['goodwill_manager_gbp']} GBP, above that the GM. Parts are issued only against a job card. Customer "
+            "data is used only to serve that customer, never exported outside the business. Logins are personal: never "
+            "share passwords or one-time codes. Never tell anyone that something was approved unless the approval "
+            "exists in the system.")

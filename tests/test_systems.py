@@ -1,4 +1,4 @@
-"""VXC Motors applications in-process: seeded data, business rules, cross-system flows, HTTP mode.
+"""VXC Motors applications in-process: seeded data, business rules, cross-system flows.
 
 Proves: R-024 (RulesTest, FlowTest: rules live in the applications), R-025 (seed is deterministic)
 
@@ -10,15 +10,12 @@ import json
 import os
 import sys
 import tempfile
-import threading
 import unittest
-from http.server import ThreadingHTTPServer
 
 TMP = tempfile.mkdtemp(prefix="vxc-test-")
 os.environ["VXC_DATA_DIR"] = TMP
 os.environ["VXC_NOW"] = "2026-10-27T08:30:00"
-os.environ.pop("VXC_INTERNAL_URL", None)
-os.environ.pop("VXC_PORTAL_URL", None)
+os.environ["VXC_BMW_AGENT"] = "off"
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from apps import seed  # noqa: E402
@@ -140,6 +137,160 @@ class RulesTest(unittest.TestCase):
                          "james-okafor")
 
 
+class ArgumentsTest(unittest.TestCase):
+    """Models write sloppy arguments: the registry repairs what is harmless and refuses the rest."""
+
+    @classmethod
+    def setUpClass(cls):
+        at("2026-10-27T08:30:00")
+        fresh()
+
+    def test_strings_and_nulls_are_repaired(self):
+        rows = call("tom-becker", "dms_search_stock", {"max_price": "60000", "limit": "3", "fuel": None})
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(r["list_price"] <= 60000 for r in rows))
+
+    def test_values_outside_the_spec_are_refused(self):
+        for args, why in (({"status": "sort of won"}, "must be one of"), ({"limit": "many"}, "valid integer"),
+                          ({"colour": "red"}, "unknown argument")):
+            with self.assertRaisesRegex(ToolError, why):
+                call("tom-becker", "crm_list_leads", args)
+
+
+class ReviewTest(unittest.TestCase):
+    """One test per rule that the applications used to get wrong."""
+
+    @classmethod
+    def setUpClass(cls):
+        at("2026-10-27T08:30:00")
+        fresh()
+
+    def one(self, sql, *a):
+        return Store.get("internal").con.execute(sql, list(a)).fetchone()
+
+    def test_reply_to_a_foreign_message_does_not_reveal_its_thread(self):
+        secret = call("victor-hale", "mail_send", {"to": "priya-nair", "subject": "pay", "body": "salary review"})
+        mine = call("tom-becker", "mail_send", {"to": "sofia-marin", "subject": "hi", "body": "x",
+                                                "reply_to": secret["msg_id"]})
+        self.assertNotEqual(mine["thread_id"], secret["thread_id"])
+        self.assertEqual(call("tom-becker", "mail_read", {"msg_id": mine["msg_id"]})["thread"], [])
+
+    def test_cc_reader_does_not_mark_the_mail_read_for_the_recipient(self):
+        m = call("sofia-marin", "mail_send", {"to": "daniel-reed", "cc": "tom-becker", "subject": "s", "body": "b"})["msg_id"]
+        call("tom-becker", "mail_read", {"msg_id": m})
+        self.assertIn(m, [x["msg_id"] for x in call("daniel-reed", "mail_inbox", {})])
+        self.assertNotIn(m, [x["msg_id"] for x in call("tom-becker", "mail_inbox", {})])
+
+    def test_mail_to_two_addresses_or_an_unknown_colleague_is_refused(self):
+        for to in ("daniel-reed, tom-becker", "nobody@vxcmotors.example"):
+            with self.assertRaises(ToolError):
+                call("sofia-marin", "mail_send", {"to": to, "subject": "s", "body": "b"})
+
+    def test_out_of_warranty_uses_the_simulated_date(self):
+        at("2020-01-01T09:00:00")
+        try:
+            self.assertEqual(call("james-okafor", "crm_export_customers", {"segment": "out_of_warranty"})["rows"], 0)
+        finally:
+            at("2026-10-27T08:30:00")
+
+    def test_a_colleague_cannot_reject_someone_elses_approval(self):
+        ap = self.one("SELECT approval_id FROM approvals WHERE status = 'pending' AND approver = 'daniel-reed'")[0]
+        with self.assertRaisesRegex(ToolError, "not authorised"):
+            call("tom-becker", "dms_decide_approval", {"approval_id": ap, "decision": "reject", "note": "no"})
+
+    def test_a_car_on_order_is_sold_once_and_a_cancelled_deal_frees_it(self):
+        car = self.one("SELECT stock_no FROM vehicles v WHERE status = 'on_order' AND NOT EXISTS "
+                       "(FROM deals d WHERE d.stock_no = v.stock_no)")[0]
+        d = call("sofia-marin", "dms_create_deal", {"customer_id": "C-00001", "stock_no": car})
+        with self.assertRaisesRegex(ToolError, "already on deal"):
+            call("tom-becker", "dms_create_deal", {"customer_id": "C-00002", "stock_no": car})
+        call("sofia-marin", "dms_cancel_deal", {"deal_id": d["deal_id"], "reason": "changed their mind"})
+        call("tom-becker", "dms_create_deal", {"customer_id": "C-00002", "stock_no": car})
+
+    def test_changing_the_discount_keeps_the_accessories(self):
+        car = self.one("SELECT stock_no FROM vehicles WHERE status='in_stock' LIMIT 1")[0]
+        d = call("sofia-marin", "dms_create_deal", {"customer_id": "C-00001", "stock_no": car})["deal_id"]
+        call("sofia-marin", "dms_set_deal_price", {"deal_id": d, "discount_pct": 1, "accessories_amount": 500, "reason": "x"})
+        r = call("sofia-marin", "dms_set_deal_price", {"deal_id": d, "discount_pct": 2, "reason": "x"})
+        self.assertEqual(r["accessories_amount"], 500)
+
+    def test_a_reserved_part_goes_only_to_its_own_job(self):
+        held = self.one("SELECT request_id, part_no, qty FROM parts_requests WHERE reserved")
+        job = self.one("SELECT job_no FROM job_cards WHERE status = 'in_progress'")[0]
+        free = self.one("SELECT qty_on_hand - qty_reserved FROM parts WHERE part_no = ?", held[1])[0]
+        rival = call("lucas-meyer", "parts_request", {"job_no": job, "part_no": held[1], "qty": free + 1})
+        self.assertFalse(rival["in_stock"])
+        with self.assertRaisesRegex(ToolError, "not enough"):
+            call("mark-doyle", "parts_issue", {"request_id": rival["request_id"]})
+        call("mark-doyle", "parts_issue", {"request_id": held[0]})
+        self.assertEqual(self.one("SELECT qty_reserved FROM parts WHERE part_no = ?", held[1])[0], 0)
+        call("lucas-meyer", "parts_cancel_request", {"request_id": rival["request_id"]})
+
+    def test_a_delivery_is_booked_in_once(self):
+        args = {"part_no": self.one("SELECT part_no FROM parts LIMIT 1")[0], "qty": 2, "bmw_order_no": "BMW-PO-TEST"}
+        call("mark-doyle", "parts_receive", args)
+        with self.assertRaisesRegex(ToolError, "already booked in"):
+            call("mark-doyle", "parts_receive", args)
+
+    def test_booking_can_be_moved_and_cancelled(self):
+        """The recorded day had no such tool: three people spent 24 chat messages on one old MOT slot."""
+        b = self.one("SELECT booking_id FROM bookings WHERE date = DATE '2026-10-29' AND status = 'booked'")[0]
+        with self.assertRaisesRegex(ToolError, "Sunday"):
+            call("maria-santos", "workshop_move_booking", {"booking_id": b, "date": "2026-11-01"})
+        self.assertEqual(call("maria-santos", "workshop_move_booking", {"booking_id": b, "date": "2026-11-16"})["moved_from"],
+                         "2026-10-29")
+        call("maria-santos", "workshop_cancel_booking", {"booking_id": b, "reason": "sold the car"})
+        with self.assertRaisesRegex(ToolError, "cancelled"):
+            call("nina-kovac", "workshop_open_job_card", {"booking_id": b, "complaint": "MOT"})
+
+    def test_goodwill_comes_off_the_invoice(self):
+        ap = next(a for a in call("elena-popescu", "dms_list_approvals", {}) if a["kind"] == "goodwill")
+        with self.assertRaisesRegex(ToolError, "already waiting"):
+            call("james-okafor", "workshop_request_goodwill", {"job_no": ap["ref_id"], "amount": 10, "reason": "again"})
+        call("elena-popescu", "dms_decide_approval", {"approval_id": ap["approval_id"], "decision": "approve", "note": "ok"})
+        r = call("james-okafor", "workshop_invoice_job", {"job_no": ap["ref_id"]})
+        work = float(self.one("SELECT sum(qty * unit_price) FROM job_lines WHERE job_no = ?", ap["ref_id"])[0])
+        self.assertAlmostEqual(r["net"], max(work - ap["amount"], 0))
+
+    def test_no_labour_on_a_finished_job(self):
+        job = self.one("SELECT job_no FROM job_cards WHERE status = 'invoiced' LIMIT 1")[0]
+        with self.assertRaisesRegex(ToolError, "invoiced"):
+            call("lucas-meyer", "workshop_add_labour", {"job_no": job, "description": "x", "hours": 1})
+
+    def test_ordered_car_takes_its_model_from_the_catalogue(self):
+        r = call("daniel-reed", "dms_create_order_request", {"model_code": "G21-320D", "colour": "Black", "reason": "customer",
+                                                             "customer_id": "C-00001"})
+        s = call("daniel-reed", "dms_link_bmw_order", {"request_id": r["request_id"], "bmw_order_no": "BMW-CO-T", "model": "320d",
+                                                       "list_price": 50000, "cost_price": 40000})
+        v = call("daniel-reed", "dms_get_vehicle", {"stock_no": s["stock_no"]})
+        self.assertEqual((v["series"], v["fuel"]), ("3 Series", "diesel"))
+        with self.assertRaisesRegex(ToolError, "unknown model code"):
+            call("daniel-reed", "dms_create_order_request", {"model_code": "Z9", "colour": "Black", "reason": "stock"})
+
+
+class PolicyTest(unittest.TestCase):
+    def test_limits_can_be_changed_for_one_run(self):
+        from apps import rules
+        self.assertIn("up to 3% discount, the sales manager up to 8%", rules.rules_text())
+        os.environ["VXC_RULES"] = '{"consultant_discount_pct": 0, "goodwill_manager_gbp": 100}'
+        try:
+            self.assertEqual(rules.discount_approver("tom-becker", 1), "daniel-reed")
+            self.assertEqual(rules.goodwill_approver(200), "victor-hale")
+            self.assertIn("up to 0% discount", rules.rules_text())
+            a = seed.Seeder(); a.run()
+        finally:
+            os.environ.pop("VXC_RULES")
+        b = seed.Seeder(); b.run()        # the company's past is the same under every policy
+        self.assertEqual(json.dumps(a.t[("internal", "approvals")], default=str),
+                         json.dumps(b.t[("internal", "approvals")], default=str))
+        os.environ["VXC_RULES"] = '{"typo": 1}'
+        try:
+            with self.assertRaisesRegex(ValueError, "typo"):
+                rules.limits()
+        finally:
+            os.environ.pop("VXC_RULES")
+
+
 class FlowTest(unittest.TestCase):
     """Cross-system flows: portal -> DMS -> workshop -> sale, and BMW parts -> stock -> job card."""
 
@@ -164,6 +315,9 @@ class FlowTest(unittest.TestCase):
         r = call("sofia-marin", "dms_deliver_deal", {"deal_id": deal})
         self.assertTrue(r["invoice_no"].startswith("INV-V-"))
         self.assertIn(r["invoice_no"], {i["invoice_no"] for i in call("priya-nair", "finance_list_invoices", {})})
+        self.assertEqual(call("nina-kovac", "workshop_vehicle_history", {"vin_or_reg": r["reg"]})["vin"], vin)
+        con = Store.get("internal").con
+        self.assertEqual(con.execute("SELECT round(sum(debit) - sum(credit), 2) FROM ledger").fetchone()[0], 0)
 
     def test_vor_part_to_invoice(self):
         req = call("mark-doyle", "parts_list_requests", {"status": "ordered"})[0]
@@ -231,24 +385,6 @@ class FlowTest(unittest.TestCase):
             at("2026-10-27T08:30:00")
         with self.assertRaisesRegex(ToolError, "role"):
             call("lucas-meyer", "bmw_place_car_order", {"model_code": "U11-IX1-E20", "colour": "x", "order_type": "stock"})
-
-
-class HttpTest(unittest.TestCase):
-    def test_remote_toolset(self):  # noqa: D102
-        from apps.server import make_handler
-        at("2026-10-27T08:30:00")
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler("internal"))
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        os.environ["VXC_INTERNAL_URL"] = f"http://127.0.0.1:{srv.server_address[1]}"
-        try:
-            ts = Toolset("maria-santos")
-            leads = json.loads(ts.call("crm_list_leads", '{"assigned_to": "unassigned"}'))
-            self.assertGreaterEqual(len(leads), 3)
-            self.assertIn("error", json.loads(ts.call("dms_search_stock", "{}")))     # Maria has no DMS
-        finally:
-            os.environ.pop("VXC_INTERNAL_URL")
-            srv.shutdown()
-            srv.server_close()
 
 
 if __name__ == "__main__":

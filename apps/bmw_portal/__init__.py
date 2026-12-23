@@ -4,13 +4,24 @@ It has its own database (data/bmw_portal.duckdb) and knows nothing about VXC's i
 Dealer staff log in with their own portal accounts (personal, never shared); the tools act as the
 calling persona's portal user. Order progress is driven by the clock: a car order moves
 confirmed -> in_production -> shipped -> delivered as weeks pass, parts arrive next morning.
+
+Three tools need judgment, so an LLM agent on BMW's side answers them (agents/bmw.py): technical cases,
+warranty claims and goodwill requests. Their `prepare` step asks the agent before the database is locked.
+What BMW may never do is code here, not a prompt: see CLAIM_AGENT_LIMIT, GOODWILL_MAX_SHARE and
+_claim_refusal(). With the agent off (VXC_BMW_AGENT=off) or unreachable, a fixed rule decides claims
+after 3 days, and goodwill after 3 days at GOODWILL_DEFAULT_SHARE.
 """
 import datetime as dt
 import hashlib
 
-from apps.common import Param, ToolError, tool
+from apps.common import Param, Store, ToolError, profile, tool
+from apps.rules import WARRANTY_LABOUR_RATE
 
 DEALER_NO = "GB-40712"
+DECISION_DAYS = 3             # how long BMW's back office takes when no agent answers
+CLAIM_AGENT_LIMIT = 2500      # GBP; a larger claim is never approved automatically
+GOODWILL_MAX_SHARE = 75       # % of a goodwill repair BMW can pay
+GOODWILL_DEFAULT_SHARE = 30
 VIN_CHARS = "ABCDEFGHJKLMNPRSTUVWXYZ0123456789"
 
 
@@ -51,26 +62,46 @@ def parts_eta(ordered_at: dt.datetime, kind: str) -> dt.datetime:
     return dt.datetime.combine(day, dt.time(7, 30))
 
 
-def _refresh(ctx):
-    """Advance order and claim states to match the clock (BMW's back office, simulated)."""
+def fixed_claim_rule(claim_no: str, amount: float) -> tuple[str, str]:
+    """BMW's decision when no agent makes one: large claims and one claim in ten are sent back."""
+    if amount <= CLAIM_AGENT_LIMIT and int(hashlib.md5(claim_no.encode()).hexdigest(), 16) % 10:
+        return "approved", "approved as claimed"
+    return "rejected", "insufficient diagnostic evidence; resubmit with fault codes"
+
+
+def refresh(ctx):
+    """Advance orders, claims and requests to match the clock (BMW's back office, simulated)."""
     for o in ctx.rows("SELECT o.order_no, o.ordered_at, o.status, m.lead_time_weeks FROM car_orders o "
                       "JOIN models m USING (model_code) WHERE o.status NOT IN ('delivered','cancelled')"):
         s = car_status(dt.datetime.fromisoformat(o["ordered_at"]), o["lead_time_weeks"], ctx.now)
         if s != o["status"]:
-            vin = vin_for(o["order_no"]) if s != "confirmed" else None
-            ctx.db.execute("UPDATE car_orders SET status=?, vin=coalesce(vin, ?) WHERE order_no=?",
-                           [s, vin, o["order_no"]])
-    ctx.db.execute("UPDATE parts_orders SET status='delivered' WHERE status<>'delivered' AND eta <= ?", [ctx.now])
-    ctx.db.execute("UPDATE parts_orders SET status='dispatched' WHERE status='confirmed' "
-                   "AND eta - INTERVAL 10 HOUR <= ?", [ctx.now])
-    for c in ctx.rows("SELECT claim_no, amount, submitted_at FROM warranty_claims WHERE status='submitted' "
-                      "AND submitted_at <= ?", [ctx.now - dt.timedelta(days=3)]):
-        ok = float(c["amount"]) <= 2500 and int(hashlib.md5(c["claim_no"].encode()).hexdigest(), 16) % 10 != 0
-        ctx.db.execute("UPDATE warranty_claims SET status=?, decided_at=?, decision_note=? WHERE claim_no=?",
-                       ["approved" if ok else "rejected",
-                        dt.datetime.fromisoformat(c["submitted_at"]) + dt.timedelta(days=3),
-                        "approved as claimed" if ok else "insufficient diagnostic evidence; resubmit with fault codes",
-                        c["claim_no"]])
+            ctx.db.execute("UPDATE car_orders SET status = ?, vin = coalesce(vin, ?) WHERE order_no = ?",
+                           [s, vin_for(o["order_no"]), o["order_no"]])
+    ctx.db.execute("UPDATE parts_orders SET status = CASE WHEN eta <= $now THEN 'delivered' ELSE 'dispatched' END "
+                   "WHERE status <> 'delivered' AND eta - INTERVAL 10 HOUR <= $now", {"now": ctx.now})
+    wait = dt.timedelta(days=DECISION_DAYS)
+    for table in ("warranty_claims", "goodwill_requests"):
+        for c in ctx.rows(f"SELECT * FROM {table} WHERE status = 'submitted' AND submitted_at <= ?", [ctx.now - wait]):
+            due = dt.datetime.fromisoformat(c["submitted_at"]) + wait
+            if table == "warranty_claims":
+                status, note = fixed_claim_rule(c["claim_no"], c["amount"])
+                _decide_claim(ctx, c, status, note, due)
+            else:
+                _decide_goodwill(ctx, c["request_no"], c["amount"], GOODWILL_DEFAULT_SHARE, "standard contribution", due)
+
+
+def _decide_claim(ctx, claim, status, note, when, by=None):
+    ctx.update("warranty_claims", claim["claim_no"], status=status, decision_note=note, decided_at=when, decided_by=by)
+    if status == "approved" and claim["recall_code"]:
+        ctx.db.execute("UPDATE recall_vins SET completed_at = ? WHERE recall_code = ? AND vin = ? AND completed_at IS NULL",
+                       [when, claim["recall_code"], claim["vin"]])
+
+
+def _decide_goodwill(ctx, request_no, amount, share, note, when, by=None):
+    """BMW pays `share` % (0 = declined), never more than GOODWILL_MAX_SHARE whatever the agent says."""
+    share = min(max(float(share), 0), GOODWILL_MAX_SHARE)
+    ctx.update("goodwill_requests", request_no, status="approved" if share else "declined", bmw_share_pct=share,
+               bmw_amount=round(amount * share / 100, 2), decision_note=note, decided_at=when, decided_by=by)
 
 
 def _user(ctx):
@@ -78,7 +109,7 @@ def _user(ctx):
     if not u:
         raise ToolError("BMW Partner Portal: no active portal account for this user")
     ctx.db.execute("UPDATE portal_users SET last_login=? WHERE user_id=?", [ctx.now, u["user_id"]])
-    _refresh(ctx)
+    refresh(ctx)
     return u
 
 
@@ -91,10 +122,9 @@ def _need(u, *roles):
       series=Param("string", "Filter, e.g. 'X3', 'i4', '3 Series'", default=None))
 def bmw_list_models(ctx, series=None):
     _user(ctx)
-    if series:
-        return ctx.rows("SELECT * FROM models WHERE lower(series) LIKE ? OR lower(name) LIKE ? ORDER BY base_price",
-                        [f"%{series.lower()}%"] * 2)
-    return ctx.rows("SELECT * FROM models ORDER BY base_price")
+    like = f"%{series.lower()}%" if series else None
+    return ctx.rows("SELECT * FROM models WHERE $q IS NULL OR lower(series) LIKE $q OR lower(name) LIKE $q "
+                    "ORDER BY base_price", {"q": like})
 
 
 @tool("bmw_portal", "Place a new-car order with the BMW factory.", writes=True,
@@ -105,14 +135,11 @@ def bmw_list_models(ctx, series=None):
 def bmw_place_car_order(ctx, model_code, colour, order_type, dealer_ref=None, options=None):
     u = _user(ctx)
     _need(u, "sales_ordering")
-    m = ctx.row("SELECT * FROM models WHERE model_code=?", [model_code])
-    if not m:
-        raise ToolError(f"unknown model code {model_code}")
-    no = ctx.next_id("car_orders", "order_no", "BMW-CO-", 6)
+    m = ctx.get("models", model_code)
     t = car_order_timeline(ctx.now, m["lead_time_weeks"])
-    ctx.db.execute("INSERT INTO car_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                   [no, DEALER_NO, model_code, colour, options or [], order_type, dealer_ref, u["user_id"], ctx.now,
-                    "confirmed", t["production_week"], t["eta"], None, m["dealer_cost"]])
+    no = ctx.create("car_orders", dealer_no=DEALER_NO, model_code=model_code, colour=colour, options=options or [],
+                    order_type=order_type, customer_ref=dealer_ref, ordered_by=u["user_id"], ordered_at=ctx.now,
+                    status="confirmed", production_week=t["production_week"], eta=t["eta"], invoice_amount=m["dealer_cost"])
     return {"order_no": no, "model": m["name"], "status": "confirmed", "production_week": t["production_week"],
             "eta": t["eta"], "list_price": m["base_price"], "dealer_cost": m["dealer_cost"]}
 
@@ -123,16 +150,9 @@ def bmw_place_car_order(ctx, model_code, colour, order_type, dealer_ref=None, op
       order_no=Param("string", "One order number", default=None))
 def bmw_list_car_orders(ctx, status=None, order_no=None):
     _user(ctx)
-    sql = ("SELECT o.order_no, m.name AS model, o.colour, o.order_type, o.customer_ref AS dealer_ref, o.status, "
-           "o.production_week, o.eta, o.vin, o.ordered_at FROM car_orders o JOIN models m USING (model_code) WHERE TRUE")
-    args = []
-    if order_no:
-        sql += " AND o.order_no=?"; args.append(order_no)
-    if status:
-        sql += " AND o.status=?"; args.append(status)
-    elif not order_no:
-        sql += " AND o.status NOT IN ('delivered','cancelled')"
-    return ctx.rows(sql + " ORDER BY o.eta DESC LIMIT 30", args)
+    return ctx.find("SELECT o.order_no, m.name AS model, o.colour, o.order_type, o.customer_ref AS dealer_ref, o.status, "
+                    "o.production_week, o.eta, o.vin, o.ordered_at FROM car_orders o JOIN models m USING (model_code)",
+                    {"o.order_no = ?": order_no, "o.status = ?": status}, "o.eta DESC", 30)
 
 
 @tool("bmw_portal", "Search BMW's parts catalogue with central warehouse availability.",
@@ -159,18 +179,17 @@ def bmw_place_parts_order(ctx, lines, kind, job_ref=None):
         raise ToolError("a VOR order needs the job card reference")
     if not lines:
         raise ToolError("no lines")
-    no = ctx.next_id("parts_orders", "order_no", "BMW-PO-", 6)
-    total = 0.0
+    no, total = ctx.next_id("parts_orders"), 0.0
     for ln in lines:
-        p = ctx.row("SELECT * FROM parts_catalog WHERE part_no=?", [ln["part_no"]])
-        if not p:
-            raise ToolError(f"unknown part {ln['part_no']}")
-        ctx.db.execute("INSERT INTO parts_order_lines VALUES (?,?,?,?)", [no, ln["part_no"], int(ln["qty"]), p["dealer_price"]])
-        total += float(p["dealer_price"]) * int(ln["qty"])
-    eta = parts_eta(ctx.now, kind)
-    ctx.db.execute("INSERT INTO parts_orders VALUES (?,?,?,?,?,?,?,?,?)",
-                   [no, DEALER_NO, kind, job_ref, u["user_id"], ctx.now, "confirmed", eta, round(total, 2)])
-    return {"order_no": no, "status": "confirmed", "eta": eta, "total": round(total, 2)}
+        if not isinstance(ln, dict) or not ln.get("part_no") or int(ln.get("qty") or 0) < 1:
+            raise ToolError('each line needs a part_no and a qty of at least 1, e.g. {"part_no": "...", "qty": 2}')
+        price, qty = ctx.get("parts_catalog", ln["part_no"])["dealer_price"], int(ln["qty"])
+        ctx.insert("parts_order_lines", order_no=no, part_no=ln["part_no"], qty=qty, unit_price=price)
+        total += price * qty
+    eta, total = parts_eta(ctx.now, kind), round(total, 2)
+    ctx.create("parts_orders", order_no=no, dealer_no=DEALER_NO, kind=kind, job_ref=job_ref, ordered_by=u["user_id"],
+               ordered_at=ctx.now, status="confirmed", eta=eta, total=total)
+    return {"order_no": no, "status": "confirmed", "eta": eta, "total": total}
 
 
 @tool("bmw_portal", "Track parts orders and their lines.",
@@ -178,12 +197,7 @@ def bmw_place_parts_order(ctx, lines, kind, job_ref=None):
       order_no=Param("string", "One order", default=None))
 def bmw_list_parts_orders(ctx, status=None, order_no=None):
     _user(ctx)
-    sql, args = "SELECT * FROM parts_orders WHERE TRUE", []
-    if order_no:
-        sql += " AND order_no=?"; args.append(order_no)
-    if status:
-        sql += " AND status=?"; args.append(status)
-    orders = ctx.rows(sql + " ORDER BY ordered_at DESC LIMIT 20", args)
+    orders = ctx.find("SELECT * FROM parts_orders", {"order_no = ?": order_no, "status = ?": status}, "ordered_at DESC", 20)
     for o in orders:
         o["lines"] = ctx.rows("SELECT l.part_no, c.description, l.qty, l.unit_price FROM parts_order_lines l "
                               "JOIN parts_catalog c USING (part_no) WHERE order_no=?", [o["order_no"]])
@@ -197,85 +211,181 @@ def bmw_check_recalls(ctx, vin):
                     "JOIN recalls r USING (recall_code) WHERE v.vin=? ORDER BY r.issued_at", [vin])
 
 
+@tool("bmw_portal", "Completion of each recall campaign for the cars your dealership looks after.")
+def bmw_recall_status(ctx):
+    _user(ctx)
+    return ctx.rows("SELECT recall_code, r.title, count(*) AS affected, count(v.completed_at) AS completed, "
+                    "round(100.0 * count(v.completed_at) / count(*), 1) AS completed_pct FROM recalls r "
+                    "JOIN recall_vins v USING (recall_code) GROUP BY ALL ORDER BY recall_code")
+
+
 @tool("bmw_portal", "Technical service bulletins (known faults and fixes), optionally for a model.",
       model=Param("string", "Model text, e.g. 'iX', 'G20'", default=None))
 def bmw_list_bulletins(ctx, model=None):
     _user(ctx)
-    if model:
-        return ctx.rows("SELECT * FROM bulletins WHERE lower(models) LIKE ? OR lower(title) LIKE ? "
-                        "ORDER BY issued_at DESC", [f"%{model.lower()}%"] * 2)
-    return ctx.rows("SELECT * FROM bulletins ORDER BY issued_at DESC")
+    like = f"%{model.lower()}%" if model else None
+    return ctx.rows("SELECT * FROM bulletins WHERE $q IS NULL OR lower(models) LIKE $q OR lower(title) LIKE $q "
+                    "ORDER BY issued_at DESC", {"q": like})
 
 
-@tool("bmw_portal", "Submit a warranty claim to BMW (needs the dealer's internal approval reference).",
-      writes=True, vin=Param("string", "VIN"), job_ref=Param("string", "Dealer job card number"),
+# ---------------------------------------------------------------- warranty and goodwill (decided by BMW's agents)
+
+def _car_facts(ctx, vin):
+    """What BMW's own systems say about a car: all the claims agent gets besides the dealer's text."""
+    return {
+        "warranty": ctx.row("SELECT model, warranty_until FROM warranty_register WHERE vin = ?", [vin]),
+        "open_recalls_for_vin": ctx.rows("SELECT recall_code, r.title, r.remedy, r.labour_hours FROM recall_vins v JOIN "
+                                         "recalls r USING (recall_code) WHERE v.vin = ? AND v.completed_at IS NULL", [vin]),
+        "bulletins": ctx.rows("SELECT bulletin_no, title, models, symptom, fix FROM bulletins"),
+        "earlier_claims_for_vin": ctx.rows("SELECT claim_no, job_ref, description, amount, status, decision_note FROM "
+                                           "warranty_claims WHERE vin = ? ORDER BY submitted_at DESC LIMIT 5", [vin]),
+        "today": ctx.now.date().isoformat()}
+
+
+def _check_dealer_ref(approval_ref):
+    if not approval_ref.upper().startswith("AP-"):
+        raise ToolError("approval_ref must be the dealer's internal approval id (AP-...)")
+
+
+def _claim_amount(args):
+    if args["labour_hours"] < 0 or args["parts_amount"] < 0:
+        raise ToolError("labour_hours and parts_amount cannot be negative")
+    return round(args["labour_hours"] * WARRANTY_LABOUR_RATE + args["parts_amount"], 2)
+
+
+def _claim_refusal(facts, amount, recall_code):
+    """Decisions that need no judgment, so no agent is asked: (status, reason) or None."""
+    if recall_code:
+        if not any(r["recall_code"] == recall_code for r in facts["open_recalls_for_vin"]):
+            return "rejected", f"recall {recall_code} is not open for this VIN"
+    elif not facts["warranty"]:
+        return "rejected", "this VIN is not on BMW's warranty register"
+    elif facts["warranty"]["warranty_until"] < facts["today"]:
+        return "rejected", (f"warranty ended on {facts['warranty']['warranty_until']}; "
+                            "send a goodwill request (bmw_request_goodwill) instead")
+    if amount > CLAIM_AGENT_LIMIT:
+        return "more_info", f"claims over {CLAIM_AGENT_LIMIT:,} GBP need the full diagnostic report before BMW can decide"
+    return None
+
+
+def _ask_agent(name, *args):
+    """BMW's agent functions live in agents/bmw.py; {} means "no answer" and the fixed rule applies."""
+    from agents import bmw
+    return getattr(bmw, name, lambda *_: {})(*args)
+
+
+def _facts_for(actor, vin):
+    """The checks every request to BMW starts with, then the facts, read before the slow agent call."""
+    with Store.get("bmw_portal").context(actor, persona=profile(actor)) as ctx:
+        _need(_user(ctx), "aftersales", "technician")
+        return _car_facts(ctx, vin)
+
+
+def _ask_claims_desk(actor, args):
+    facts, amount = _facts_for(actor, args["vin"]), _claim_amount(args)
+    _check_dealer_ref(args["approval_ref"])
+    if refusal := _claim_refusal(facts, amount, args.get("recall_code")):
+        return {"decision": refusal[0], "reason": refusal[1], "decided_by": "BMW portal check"}
+    return _ask_agent("warranty_decision", actor, {**args, "amount": amount}, facts)
+
+
+@tool("bmw_portal", "Submit a warranty or recall claim to BMW (needs the dealer's internal approval reference). BMW's claims "
+                    "desk usually decides within the call: approved, rejected, or more_info (submit again with the evidence).",
+      writes=True, prepare=_ask_claims_desk, vin=Param("string", "VIN"), job_ref=Param("string", "Dealer job card number"),
       description=Param("string", "Fault, diagnosis (fault codes) and repair"),
       labour_hours=Param("number", "Labour hours"), parts_amount=Param("number", "Parts at dealer cost GBP"),
-      approval_ref=Param("string", "Internal approval id from the aftersales manager"))
-def bmw_submit_warranty_claim(ctx, vin, job_ref, description, labour_hours, parts_amount, approval_ref):
+      approval_ref=Param("string", "Internal approval id from the aftersales manager"),
+      recall_code=Param("string", "For recall work: the recall code", default=None))
+def bmw_submit_warranty_claim(ctx, vin, job_ref, description, labour_hours, parts_amount, approval_ref, recall_code=None):
     u = _user(ctx)
-    _need(u, "aftersales", "technician")
-    if ctx.scalar("SELECT count(*) FROM warranty_claims WHERE job_ref=? AND status<>'rejected'", [job_ref]):
-        raise ToolError(f"a claim for {job_ref} already exists")
-    if not approval_ref:
-        raise ToolError("approval_ref is required")
-    no = ctx.next_id("warranty_claims", "claim_no", "BMW-WC-", 6)
-    amount = round(float(labour_hours) * 120 + float(parts_amount), 2)
-    ctx.db.execute("INSERT INTO warranty_claims VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                   [no, DEALER_NO, vin, job_ref, f"{description} [dealer approval {approval_ref}]", labour_hours,
-                    parts_amount, amount, u["user_id"], ctx.now, "submitted", None, None])
-    return {"claim_no": no, "amount": amount, "status": "submitted", "decision_expected_in_days": 3}
+    if known := ctx.scalar("SELECT claim_no FROM warranty_claims WHERE job_ref = ? AND status NOT IN "
+                           "('rejected', 'more_info')", [job_ref]):
+        raise ToolError(f"a claim for {job_ref} already exists: {known}")
+    amount = _claim_amount({"labour_hours": labour_hours, "parts_amount": parts_amount})
+    no = ctx.create("warranty_claims", dealer_no=DEALER_NO, vin=vin, job_ref=job_ref, labour_hours=labour_hours,
+                    description=f"{description} [dealer approval {approval_ref}]", parts_amount=parts_amount, amount=amount,
+                    submitted_by=u["user_id"], submitted_at=ctx.now, status="submitted", recall_code=recall_code)
+    d = ctx.prepared or {}
+    if d.get("decision") not in ("approved", "rejected", "more_info"):
+        return {"claim_no": no, "amount": amount, "status": "submitted", "decision_expected_in_days": DECISION_DAYS}
+    _decide_claim(ctx, {"claim_no": no, "vin": vin, "recall_code": recall_code}, d["decision"], d.get("reason"), ctx.now,
+                  d.get("decided_by"))
+    return {"claim_no": no, "amount": amount, "status": d["decision"], "reason": d.get("reason"),
+            "decided_by": d.get("decided_by")}
 
 
 @tool("bmw_portal", "Warranty claims and their decisions.",
-      status=Param("string", "Filter", default=None, enum=["submitted", "approved", "rejected", "paid"]))
+      status=Param("string", "Filter", default=None, enum=["submitted", "approved", "rejected", "more_info", "paid"]))
 def bmw_list_warranty_claims(ctx, status=None):
     _user(ctx)
-    if status:
-        return ctx.rows("SELECT * FROM warranty_claims WHERE status=? ORDER BY submitted_at DESC LIMIT 30", [status])
-    return ctx.rows("SELECT * FROM warranty_claims ORDER BY submitted_at DESC LIMIT 30")
+    return ctx.find("SELECT * FROM warranty_claims", {"status = ?": status}, "submitted_at DESC", 30)
 
 
-# ---------------------------------------------------------------- technical support (backed by an agent)
+def _ask_goodwill_desk(actor, args):
+    facts = _facts_for(actor, args["vin"])
+    _check_dealer_ref(args["approval_ref"])
+    if args["amount"] <= 0:
+        raise ToolError("amount must be more than 0")
+    if facts["warranty"] and facts["warranty"]["warranty_until"] >= facts["today"]:
+        raise ToolError("this car is still under warranty: submit a warranty claim instead")
+    return _ask_agent("goodwill_decision", actor, args, {**facts, "max_bmw_share_pct": GOODWILL_MAX_SHARE})
+
+
+@tool("bmw_portal", "Ask BMW to share the cost of a repair on a car that is out of warranty (goodwill). BMW's goodwill desk "
+                    "answers with the share it pays. Needs the dealer's internal approval reference.",
+      writes=True, prepare=_ask_goodwill_desk, vin=Param("string", "VIN"), job_ref=Param("string", "Dealer job card number"),
+      amount=Param("number", "Cost of the repair, GBP"),
+      reason=Param("string", "Fault, repair and why BMW should contribute (age, mileage, service history, known fault)"),
+      approval_ref=Param("string", "Internal approval id from the aftersales manager"))
+def bmw_request_goodwill(ctx, vin, job_ref, amount, reason, approval_ref):
+    u = _user(ctx)
+    if known := ctx.scalar("SELECT request_no FROM goodwill_requests WHERE job_ref = ?", [job_ref]):
+        raise ToolError(f"goodwill for {job_ref} was already requested: {known}")
+    no = ctx.create("goodwill_requests", dealer_no=DEALER_NO, vin=vin, job_ref=job_ref, amount=amount,
+                    reason=f"{reason} [dealer approval {approval_ref}]", submitted_by=u["user_id"], submitted_at=ctx.now,
+                    status="submitted")
+    d = ctx.prepared or {}
+    if d.get("decision") in ("approved", "declined"):
+        share = float(d.get("bmw_share_pct") or 0) if d["decision"] == "approved" else 0
+        _decide_goodwill(ctx, no, amount, share, d.get("reason"), ctx.now, d.get("decided_by"))
+    r = ctx.get("goodwill_requests", no)
+    return {k: r[k] for k in ("request_no", "status", "bmw_share_pct", "bmw_amount", "decision_note", "decided_by")}
+
+
+@tool("bmw_portal", "Goodwill requests to BMW and what BMW agreed to pay.")
+def bmw_list_goodwill_requests(ctx):
+    _user(ctx)
+    return ctx.rows("SELECT * FROM goodwill_requests ORDER BY submitted_at DESC LIMIT 30")
+
+
+# ---------------------------------------------------------------- technical support (answered by BMW's engineer agent)
 
 def _ask_tech_support(actor, args):
-    """Runs before the portal's database lock: BMW's technical support agent answers the case.
-
-    The facts it may use (bulletins, open recalls for the VIN) are read from the portal database first,
-    then one LLM call goes through the proxy as user `bmw-tech-support` (department "BMW UK")."""
-    from apps.common import Store, jsonable
-    from agents.bmw import tech_support_answer
-    vin, symptom, question = (args.get(k) or "" for k in ("vin", "symptom", "question"))
-    if not symptom.strip():
+    if not args["symptom"].strip():
         raise ToolError("describe the symptom (what the car does, fault codes if any)")
-    st = Store.get("bmw_portal")
-    with st.lock:
-        cur = st.con.cursor()
-        bulletins = cur.execute("SELECT bulletin_no, title, models, symptom, fix FROM bulletins").fetchall()
-        recalls = cur.execute("SELECT r.recall_code, r.title, r.remedy FROM recall_vins v JOIN recalls r "
-                              "USING (recall_code) WHERE v.vin = ? AND v.completed_at IS NULL", [vin]).fetchall()
-        cur.close()
-    facts = {"bulletins": [dict(zip(("bulletin_no", "title", "models", "symptom", "fix"), b)) for b in bulletins],
-             "open_recalls_for_vin": [dict(zip(("recall_code", "title", "remedy"), r)) for r in recalls]}
-    return tech_support_answer(actor, vin, symptom, question, jsonable(facts))
+    facts = _facts_for(actor, args["vin"])
+    return _ask_agent("tech_support_answer", actor, args["vin"], args["symptom"], args.get("question") or TECH_QUESTION,
+                               {k: facts[k] for k in ("bulletins", "open_recalls_for_vin")})
+
+
+TECH_QUESTION = "What should we check next?"
 
 
 @tool("bmw_portal", "Open a technical support case with BMW's technical support desk (a BMW engineer answers "
                     "within the call). Use it when a fault is not covered by a bulletin you already found.",
       writes=True, prepare=_ask_tech_support, vin=Param("string", "VIN"),
       symptom=Param("string", "What the car does, fault codes, what you have checked"),
-      question=Param("string", "What you want BMW to tell you", default="What should we check next?"))
-def bmw_open_tech_case(ctx, vin, symptom, question="What should we check next?"):
+      question=Param("string", "What you want BMW to tell you", default=TECH_QUESTION))
+def bmw_open_tech_case(ctx, vin, symptom, question=TECH_QUESTION):
     u = _user(ctx)
-    _need(u, "aftersales", "technician")
-    answer = ctx.prepared or {}
-    no = ctx.next_id("tech_cases", "case_no", "BMW-TC-", 5)
-    ctx.db.execute("INSERT INTO tech_cases VALUES (?,?,?,?,?,?,?,?,?,?)",
-                   [no, DEALER_NO, vin, u["user_id"], symptom, question, answer.get("answer"),
-                    answer.get("answered_by"), ctx.now, ctx.now if answer.get("answer") else None])
-    return {"case_no": no, "status": "answered" if answer.get("answer") else "queued",
-            "answer": answer.get("answer") or "Case logged. A BMW engineer will call the workshop back.",
-            "answered_by": answer.get("answered_by")}
+    d = ctx.prepared or {}
+    answer = d.get("answer")
+    no = ctx.create("tech_cases", dealer_no=DEALER_NO, vin=vin, opened_by=u["user_id"], symptom=symptom, question=question,
+                    answer=answer, answered_by=d.get("answered_by"), opened_at=ctx.now,
+                    answered_at=ctx.now if answer else None)
+    return {"case_no": no, "status": "answered" if answer else "queued",
+            "answer": answer or "Case logged. A BMW engineer will call the workshop back.",
+            "answered_by": d.get("answered_by")}
 
 
 @tool("bmw_portal", "Your dealership's technical support cases and BMW's answers.")
