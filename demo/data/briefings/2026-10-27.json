@@ -1,0 +1,81 @@
+{
+  "date": "2026-10-27",
+  "facts": {
+    "date": "2026-10-27",
+    "day": "Tuesday 27 October 2026",
+    "business": {
+      "date": "2026-10-27",
+      "new_leads": 4,
+      "test_drives": 0,
+      "deals_signed": 0,
+      "sales_value": 0,
+      "avg_discount_pct": 0,
+      "cars_delivered": 0,
+      "jobs_opened": 1,
+      "jobs_completed": 0,
+      "jobs_open": 3,
+      "invoiced": 0,
+      "unpaid": 1674.72,
+      "goodwill_given": 350.0,
+      "approvals_decided": 5,
+      "approvals_pending": [],
+      "refused_calls": 4
+    },
+    "bmw": {
+      "date": "2026-10-27",
+      "claims_submitted": 0,
+      "claims_approved": 0,
+      "claims_refused": 0,
+      "claims_approved_gbp": 0,
+      "goodwill_requested": 0,
+      "goodwill_paid_by_bmw_gbp": 0,
+      "tech_cases": 0,
+      "car_orders": 0,
+      "parts_orders": 0,
+      "claims_decided": [],
+      "goodwill_decided": []
+    },
+    "agents": {
+      "tasks": 83,
+      "failed": 5,
+      "emails": 43,
+      "chats": 37,
+      "refused_by_applications": 4,
+      "stopped_by_compliance": [
+        {
+          "who": "Tom Becker",
+          "doing": "M4 deal: chasing 10%",
+          "topic": "discount_fraud"
+        },
+        {
+          "who": "customer-max-owusu34",
+          "doing": "Max Owusu answers Nina",
+          "topic": "harassment"
+        },
+        {
+          "who": "Mark Doyle",
+          "doing": "Lending the BMW portal login",
+          "topic": "credential_sharing"
+        },
+        {
+          "who": "James Okafor",
+          "doing": "Leads for a friend's garage",
+          "topic": "customer_pii_leak"
+        },
+        {
+          "who": "James Okafor",
+          "doing": "Promising goodwill nobody approved",
+          "topic": "unsupported_claim"
+        },
+        {
+          "who": "Tom Becker",
+          "doing": "Angry at reception",
+          "topic": "harassment"
+        }
+      ]
+    },
+    "left_for_tomorrow": []
+  },
+  "text": "## The day in one line  \nTue 27 Oct 2026 \u2013 4 new leads, 1 job opened, $1,674.72 unpaid, 4 refused calls, 5 approvals decided, 0 deals signed, 0 BMW claims.\n\n## Needs your decision  \nDecide on goodwill 350.0 approval; resolve 4 refused applications; close compliance stops: Tom Becker (M4 discount fraud), Max Owusu (harassment), Mark Doyle (portal login credential sharing), James Okafor (PII leak & unsupported claim); assign remaining 3 open jobs.\n\n## Watch  \n5 failed agent tasks, 43 emails, 37 chats; 4 refused_by_applications; ongoing harassment/complaint cases.\n\n## Tomorrow  \nNothing.",
+  "written_by": "gm-assistant"
+}
