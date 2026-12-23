@@ -178,7 +178,7 @@ def build(s):
     thermo["qty_on_hand"] = max(thermo["qty_on_hand"], 1)
     thermo["qty_reserved"] = 1
     s.add("parts_requests", request_id=s.nid("PR-"), job_no=j2, part_no=thermo["part_no"], qty=1,
-          requested_by="lucas-meyer", status="requested", bmw_order_no=None, issued_by=None,
+          requested_by="lucas-meyer", status="requested", reserved=True, bmw_order_no=None, issued_by=None,
           requested_at=t(yesterday, 16, 40), issued_at=None)
 
     # 9. a warranty job finished yesterday, the claim needs Elena before it goes to BMW

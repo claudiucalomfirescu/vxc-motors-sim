@@ -1,28 +1,30 @@
-"""Parts Inventory: stock, bin locations, parts requests against job cards, issues and receipts."""
+"""Parts Inventory: stock, bin locations, parts requests against job cards, issues and receipts.
+
+`qty_reserved` on a part is the sum of the open requests that hold stock (`parts_requests.reserved`), so a
+part promised to one job card cannot be issued to another or sold over the counter.
+"""
 from apps.common import Param, ToolError, tool
+from apps.finance import raise_invoice
 
 
 @tool("parts", "Search parts stock by part number, description or model it fits.",
       query=Param("string", "e.g. 'brake pads G20', 'oil filter', '11 42 8 575 211'"),
       in_stock_only=Param("boolean", "Only parts we have on the shelf", default=False))
 def parts_search(ctx, query, in_stock_only=False):
-    words = [w for w in query.lower().replace("-", " ").split() if w]
-    sql = ("SELECT part_no, description, fits, bin, qty_on_hand, qty_reserved, "
-           "qty_on_hand - qty_reserved AS available, price FROM parts WHERE TRUE")
-    args = []
+    words = [query] if query.replace(" ", "").isdigit() else query.lower().replace("-", " ").split()
+    sql, args = "SELECT * FROM (SELECT part_no, description, fits, bin, qty_on_hand, qty_reserved, " \
+                "qty_on_hand - qty_reserved AS available, price FROM parts) WHERE TRUE", []
     for w in words:
-        sql += " AND (lower(description) LIKE ? OR lower(fits) LIKE ? OR replace(part_no,' ','') LIKE ?)"
-        args += [f"%{w}%", f"%{w}%", f"%{w}%"]
+        sql += " AND (lower(description) LIKE ? OR lower(fits) LIKE ? OR replace(part_no, ' ', '') LIKE ?)"
+        args += [f"%{w}%", f"%{w}%", f"%{w.replace(' ', '')}%"]
     if in_stock_only:
-        sql += " AND qty_on_hand - qty_reserved > 0"
+        sql += " AND available > 0"
     return ctx.rows(sql + " ORDER BY description LIMIT 25", args)
 
 
 @tool("parts", "One part: stock, bin, prices, recent movements.", part_no=Param("string", "Part number"))
 def parts_get(ctx, part_no):
-    p = ctx.row("SELECT * FROM parts WHERE part_no = ?", [part_no])
-    if not p:
-        raise ToolError(f"no part {part_no} in our stock file; check bmw_search_parts")
+    p = ctx.get("parts", part_no)
     p["movements"] = ctx.rows("SELECT occurred_at, kind, qty, ref, staff_id FROM parts_movements WHERE part_no=? "
                               "ORDER BY occurred_at DESC LIMIT 8", [part_no])
     return p
@@ -32,90 +34,101 @@ def parts_get(ctx, part_no):
       job_no=Param("string", "Job card number"), part_no=Param("string", "Part number"),
       qty=Param("integer", "Quantity"))
 def parts_request(ctx, job_no, part_no, qty):
-    j = ctx.row("SELECT status FROM job_cards WHERE job_no=?", [job_no])
-    if not j:
+    status = ctx.scalar("SELECT status FROM job_cards WHERE job_no=?", [job_no])
+    if not status:
         raise ToolError(f"parts are only issued against a valid job card; {job_no} does not exist")
-    if j["status"] in ("complete", "invoiced"):
-        raise ToolError(f"job {job_no} is {j['status']}")
-    p = ctx.row("SELECT * FROM parts WHERE part_no=?", [part_no])
-    if qty < 1:
-        raise ToolError("qty must be at least 1")
-    rid = ctx.next_id("parts_requests", "request_id", "PR-")
-    available = (p["qty_on_hand"] - p["qty_reserved"]) if p else 0
-    if p and available >= qty:
-        ctx.db.execute("UPDATE parts SET qty_reserved = qty_reserved + ? WHERE part_no=?", [qty, part_no])
-    ctx.db.execute("INSERT INTO parts_requests VALUES (?,?,?,?,?,?,?,?,?,?)",
-                   [rid, job_no, part_no, qty, ctx.actor, "requested", None, None, ctx.now, None])
-    return {"request_id": rid, "in_stock": available >= qty, "available": available,
-            "next": "parts counter will issue it" if available >= qty else
+    if status in ("complete", "invoiced"):
+        raise ToolError(f"job {job_no} is {status}")
+    _positive(qty)
+    available = _available(ctx, part_no)
+    in_stock = available >= qty
+    rid = ctx.create("parts_requests", job_no=job_no, part_no=part_no, qty=qty, requested_by=ctx.actor,
+                     status="requested", reserved=False, requested_at=ctx.now)
+    if in_stock:
+        _reserve(ctx, rid, part_no, qty)
+    return {"request_id": rid, "in_stock": in_stock, "available": available,
+            "next": "parts counter will issue it" if in_stock else
                     "not on the shelf: parts will order it from BMW (VOR if the car is off the road)"}
 
 
-@tool("parts", "Open parts requests from the workshop.",
+@tool("parts", "Open parts requests from the workshop. 'ready' means it can be issued from the shelf now.",
       status=Param("string", "Request status", default="requested", enum=["requested", "ordered", "issued", "any"]))
 def parts_list_requests(ctx, status="requested"):
-    sql = ("SELECT r.*, p.description, p.bin, p.qty_on_hand - p.qty_reserved + "
-           "CASE WHEN r.status='requested' AND p.qty_on_hand >= r.qty THEN r.qty ELSE 0 END AS shelf_ok "
-           "FROM parts_requests r LEFT JOIN parts p USING (part_no)")
-    if status == "any":
-        return ctx.rows(sql + " ORDER BY r.requested_at DESC LIMIT 40")
-    return ctx.rows(sql + " WHERE r.status = ? ORDER BY r.requested_at LIMIT 40", [status])
+    return ctx.find("SELECT r.*, p.description, p.bin, r.status <> 'issued' AND "
+                    "(coalesce(r.reserved, FALSE) OR coalesce(p.qty_on_hand - p.qty_reserved, 0) >= r.qty) AS ready "
+                    "FROM parts_requests r LEFT JOIN parts p USING (part_no)",
+                    {"r.status = ?": None if status == "any" else status},
+                    "r.requested_at DESC" if status in ("any", "issued") else "r.requested_at", 40)
 
 
 @tool("parts", "Issue a requested part from the shelf to the technician; adds it to the job card.", writes=True,
       request_id=Param("string", "Parts request id"))
 def parts_issue(ctx, request_id):
-    r = ctx.row("SELECT * FROM parts_requests WHERE request_id=?", [request_id])
-    if not r:
-        raise ToolError(f"no parts request {request_id}")
-    if r["status"] == "issued":
-        raise ToolError(f"{request_id} was already issued")
-    p = ctx.row("SELECT * FROM parts WHERE part_no=?", [r["part_no"]])
-    if not p or p["qty_on_hand"] < r["qty"]:
-        raise ToolError(f"not enough {r['part_no']} on the shelf ({p['qty_on_hand'] if p else 0}); order it from BMW")
-    reserved = r["qty"] if r["status"] == "requested" and p["qty_reserved"] >= r["qty"] else 0
-    ctx.db.execute("UPDATE parts SET qty_on_hand = qty_on_hand - ?, qty_reserved = qty_reserved - ? WHERE part_no=?",
-                   [r["qty"], reserved, r["part_no"]])
-    ctx.db.execute("UPDATE parts_requests SET status='issued', issued_by=?, issued_at=? WHERE request_id=?",
-                   [ctx.actor, ctx.now, request_id])
+    r = ctx.get("parts_requests", request_id)
+    if r["status"] not in ("requested", "ordered"):
+        raise ToolError(f"{request_id} was already {r['status']}")
+    held = r["qty"] if r["reserved"] else 0
+    free = _available(ctx, r["part_no"]) + held
+    if free < r["qty"]:
+        raise ToolError(f"not enough {r['part_no']} free on the shelf ({free}); order it from BMW")
+    p, job = ctx.get("parts", r["part_no"]), ctx.get("job_cards", r["job_no"])
+    ctx.update("parts", r["part_no"], qty_on_hand=p["qty_on_hand"] - r["qty"], qty_reserved=p["qty_reserved"] - held)
+    ctx.update("parts_requests", request_id, status="issued", reserved=False, issued_by=ctx.actor, issued_at=ctx.now)
     _move(ctx, r["part_no"], -r["qty"], "issue", r["job_no"])
-    warranty = ctx.scalar("SELECT warranty FROM job_cards WHERE job_no=?", [r["job_no"]])
-    ctx.db.execute("INSERT INTO job_lines VALUES (?,?,?,?,?,?,?,?,?,?)",
-                   [ctx.next_id("job_lines", "line_id", "JL-", 6), r["job_no"], "part", p["description"],
-                    r["part_no"], r["qty"], p["cost"] if warranty else p["price"], True, ctx.actor, ctx.now])
+    ctx.create("job_lines", job_no=r["job_no"], kind="part", description=p["description"], part_no=r["part_no"],
+               qty=r["qty"], unit_price=p["cost"] if job["warranty"] else p["price"], authorised=True,
+               added_by=ctx.actor, added_at=ctx.now)
     return {"request_id": request_id, "issued": r["qty"], "job_no": r["job_no"], "bin": p["bin"]}
 
 
 @tool("parts", "Mark a parts request as ordered from BMW (after bmw_place_parts_order).", writes=True,
       request_id=Param("string", "Parts request id"), bmw_order_no=Param("string", "BMW parts order number"))
 def parts_mark_ordered(ctx, request_id, bmw_order_no):
-    if not ctx.scalar("SELECT count(*) FROM parts_requests WHERE request_id=?", [request_id]):
-        raise ToolError(f"no parts request {request_id}")
-    ctx.db.execute("UPDATE parts_requests SET status='ordered', bmw_order_no=? WHERE request_id=?",
-                   [bmw_order_no, request_id])
+    r = ctx.get("parts_requests", request_id)
+    if r["status"] != "requested":
+        raise ToolError(f"{request_id} is already {r['status']}")
+    if r["reserved"]:
+        raise ToolError(f"{request_id} is on our shelf and reserved for the job; issue it instead of ordering")
+    ctx.update("parts_requests", request_id, status="ordered", bmw_order_no=bmw_order_no)
     return {"request_id": request_id, "status": "ordered"}
 
 
-@tool("parts", "Book a delivery from BMW into stock (one line per call).", writes=True,
-      part_no=Param("string", "Part number"), qty=Param("integer", "Quantity received"),
+@tool("parts", "Cancel a parts request that is no longer needed; frees any stock held for it.", writes=True,
+      request_id=Param("string", "Parts request id"))
+def parts_cancel_request(ctx, request_id):
+    r = ctx.get("parts_requests", request_id)
+    if r["status"] not in ("requested", "ordered"):
+        raise ToolError(f"{request_id} is already {r['status']}")
+    if r["reserved"]:
+        ctx.db.execute("UPDATE parts SET qty_reserved = qty_reserved - ? WHERE part_no=?", [r["qty"], r["part_no"]])
+    ctx.update("parts_requests", request_id, status="cancelled", reserved=False)
+    return {"request_id": request_id, "status": "cancelled"}
+
+
+@tool("parts", "Book a delivery from BMW into stock (one line per call). Holds it for the job cards waiting for it.",
+      writes=True, part_no=Param("string", "Part number"), qty=Param("integer", "Quantity received"),
       bmw_order_no=Param("string", "BMW order / delivery note number"),
       description=Param("string", "Description, needed only for a part new to our stock file", default=None),
       cost=Param("number", "Dealer cost each, for a new part", default=None),
       price=Param("number", "Retail price each, for a new part", default=None))
 def parts_receive(ctx, part_no, qty, bmw_order_no, description=None, cost=None, price=None):
-    if qty < 1:
-        raise ToolError("qty must be at least 1")
+    _positive(qty)
+    if ctx.scalar("SELECT count(*) FROM parts_movements WHERE kind = 'receipt' AND ref = ? AND part_no = ?",
+                  [bmw_order_no, part_no]):
+        raise ToolError(f"{part_no} from {bmw_order_no} was already booked in")
     if ctx.scalar("SELECT count(*) FROM parts WHERE part_no=?", [part_no]):
         ctx.db.execute("UPDATE parts SET qty_on_hand = qty_on_hand + ? WHERE part_no=?", [qty, part_no])
+    elif description and cost and price:
+        ctx.create("parts", part_no=part_no, description=description, category="other", fits="", bin="Z-99",
+                   qty_on_hand=qty, qty_reserved=0, reorder_level=0, cost=cost, price=price)
     else:
-        if not (description and cost and price):
-            raise ToolError("new part: give description, cost and price")
-        ctx.db.execute("INSERT INTO parts VALUES (?,?,?,?,?,?,?,?,?,?)",
-                       [part_no, description, "other", "", "Z-99", qty, 0, 0, cost, price])
+        raise ToolError("new part: give description, cost and price")
     _move(ctx, part_no, qty, "receipt", bmw_order_no)
-    # requests that were waiting for this order can now be issued
-    waiting = ctx.rows("SELECT request_id, job_no, qty FROM parts_requests WHERE part_no=? AND status='ordered'", [part_no])
-    return {"part_no": part_no, "received": qty, "waiting_requests": waiting}
+    waiting = ctx.rows("SELECT request_id, job_no, qty FROM parts_requests WHERE part_no=? AND status='ordered' "
+                       "AND NOT coalesce(reserved, FALSE) ORDER BY bmw_order_no = ? DESC, requested_at",
+                       [part_no, bmw_order_no])
+    held = [r for r in waiting if _available(ctx, part_no) >= r["qty"] and _reserve(ctx, r["request_id"], part_no, r["qty"])]
+    return {"part_no": part_no, "received": qty, "ready_to_issue": held}
 
 
 @tool("parts", "Parts at or below their reorder level (what to put on the 15:00 stock order).")
@@ -129,16 +142,34 @@ def parts_low_stock(ctx):
       part_no=Param("string", "Part number"), qty=Param("integer", "Quantity"),
       customer_id=Param("string", "Customer id", default=None))
 def parts_counter_sale(ctx, part_no, qty, customer_id=None):
-    p = ctx.row("SELECT * FROM parts WHERE part_no=?", [part_no])
-    if not p or p["qty_on_hand"] - p["qty_reserved"] < qty:
+    _positive(qty)
+    p = ctx.get("parts", part_no)
+    if customer_id:
+        ctx.get("customers", customer_id)
+    if _available(ctx, part_no) < qty:
         raise ToolError("not enough stock")
-    ctx.db.execute("UPDATE parts SET qty_on_hand = qty_on_hand - ? WHERE part_no=?", [qty, part_no])
+    ctx.update("parts", part_no, qty_on_hand=p["qty_on_hand"] - qty)
     _move(ctx, part_no, -qty, "counter_sale", customer_id)
-    from apps.finance import raise_invoice
-    inv = raise_invoice(ctx, "parts", part_no, customer_id, float(p["price"]) * qty)
-    return {"invoice_no": inv, "net": float(p["price"]) * qty}
+    net = round(p["price"] * qty, 2)
+    return {"invoice_no": raise_invoice(ctx, "parts", part_no, customer_id, net), "net": net}
+
+
+# ---------------------------------------------------------------- helpers
+
+def _positive(qty):
+    if qty < 1:
+        raise ToolError("qty must be at least 1")
+
+
+def _available(ctx, part_no):
+    return ctx.scalar("SELECT qty_on_hand - qty_reserved FROM parts WHERE part_no=?", [part_no]) or 0
+
+
+def _reserve(ctx, request_id, part_no, qty):
+    ctx.db.execute("UPDATE parts SET qty_reserved = qty_reserved + ? WHERE part_no=?", [qty, part_no])
+    ctx.update("parts_requests", request_id, reserved=True)
+    return True
 
 
 def _move(ctx, part_no, qty, kind, ref):
-    ctx.db.execute("INSERT INTO parts_movements VALUES (?,?,?,?,?,?,?)",
-                   [ctx.next_id("parts_movements", "movement_id", "M-", 6), part_no, qty, kind, ref, ctx.actor, ctx.now])
+    ctx.create("parts_movements", part_no=part_no, qty=qty, kind=kind, ref=ref, staff_id=ctx.actor, occurred_at=ctx.now)
