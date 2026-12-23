@@ -7,6 +7,7 @@ sim/fake_llm.py, then reads what the proxy logged and what the director recorded
 import json
 import os
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -16,22 +17,26 @@ import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
 
 
-def run_offline(folder, ports, *args):
-    """One `python -m sim.run` against the fake LLM. Returns (process, seconds, runner rows, summary)."""
-    sys.path.insert(0, ROOT)
-    from sim import fake_llm
-    from sim.facts import read_log
-    fake = fake_llm.serve(0)
-    run = os.path.join(folder, "run")
-    env = {**os.environ,
-           "VXC_DATA_DIR": os.path.join(folder, "data"), "VXC_RUN_DIR": run,
+def offline_env(folder, ports, fake):
+    """Everything in `folder`, on ports of its own, with the fake LLM as the provider."""
+    return {**{k: v for k, v in os.environ.items() if k not in ("VXC_NOW", "VXC_RULES")},
+           "VXC_DATA_DIR": os.path.join(folder, "data"), "VXC_RUN_DIR": os.path.join(folder, "run"),
            "VXC_INTERNAL_URL": f"http://127.0.0.1:{ports}", "VXC_PORTAL_URL": f"http://127.0.0.1:{ports + 1}",
            "UPSTREAM_BASE_URL": f"http://127.0.0.1:{fake.server_port}/api/v1", "OPENROUTER_API_KEY": "sk-fake-test",
            "PROXY_PORT": str(ports + 2), "LLM_BASE_URL": f"http://127.0.0.1:{ports + 2}/v1",
            "GATEWAY_FREE_RPM": "1000", "GATEWAY_CACHE": "off", "FIREWALL_INTENT": "off", "VXC_BMW_AGENT": "on"}
-    os.makedirs(env["VXC_DATA_DIR"], exist_ok=True)
+
+
+def run_offline(folder, ports, *args):
+    """One `python -m sim.run` against the fake LLM. Returns (process, seconds, runner rows, summary)."""
+    from sim import fake_llm
+    from sim.facts import read_log
+    fake = fake_llm.serve(0)
+    run, env = os.path.join(folder, "run"), offline_env(folder, ports, fake)
+    os.makedirs(env["VXC_DATA_DIR"])
     t0 = time.monotonic()
     proc = subprocess.run([sys.executable, "-m", "sim.run", "--workers", "3", *args], cwd=ROOT, env=env,
                           capture_output=True, text=True, timeout=900)
@@ -173,12 +178,9 @@ class OneAgent(unittest.TestCase):
     def test_one_agent_starts_the_proxy_it_needs(self):
         from sim import fake_llm
         folder, fake, ports = tempfile.mkdtemp(prefix="vxc-one-"), fake_llm.serve(0), 18130
-        env = {**{k: v for k, v in os.environ.items() if k != "VXC_NOW"}, "VXC_DATA_DIR": folder,
-               "VXC_INTERNAL_URL": f"http://127.0.0.1:{ports}", "VXC_PORTAL_URL": f"http://127.0.0.1:{ports + 1}",
-               "PROXY_PORT": str(ports + 2), "LLM_BASE_URL": f"http://127.0.0.1:{ports + 2}/v1",
-               "UPSTREAM_BASE_URL": f"http://127.0.0.1:{fake.server_port}/api/v1", "OPENROUTER_API_KEY": "sk-fake-test",
-               "PROXY_LOG_DB": os.path.join(folder, "proxy.db"), "GATEWAY_DB": os.path.join(folder, "gateway.db"),
-               "AGENT_LOG_DIR": os.path.join(folder, "agents"), "FIREWALL_INTENT": "off"}
+        env = {**offline_env(folder, ports, fake), "PROXY_LOG_DB": os.path.join(folder, "proxy.db"),
+               "GATEWAY_DB": os.path.join(folder, "gateway.db"), "AGENT_LOG_DIR": os.path.join(folder, "agents")}
+        os.makedirs(env["VXC_DATA_DIR"])
         seed = "from apps import seed; seed.build(parquet=False)"      # first, so that the services answer at once
         subprocess.run([sys.executable, "-c", seed], cwd=ROOT, env=env, check=True)
         apps = subprocess.Popen([sys.executable, "-m", "apps.server"], cwd=ROOT, env=env, stdout=subprocess.DEVNULL)
@@ -194,6 +196,33 @@ class OneAgent(unittest.TestCase):
         self.assertIn("chat_send", done.stdout)
         with self.assertRaises(OSError):      # and stops it again
             socket.create_connection(("127.0.0.1", ports + 2), timeout=1)
+        shutil.rmtree(folder)
+
+
+class Interrupted(unittest.TestCase):
+    def test_a_stopped_run_still_writes_its_summary(self):
+        from sim import fake_llm
+        folder, fake = tempfile.mkdtemp(prefix="vxc-stop-"), fake_llm.serve(0)
+        env, log = offline_env(folder, 18140, fake), os.path.join(folder, "run", "runner.jsonl")
+        os.makedirs(env["VXC_DATA_DIR"])
+        run = subprocess.Popen([sys.executable, "-m", "sim.run"], cwd=ROOT, env=env, start_new_session=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            until = time.monotonic() + 60
+            while not (os.path.exists(log) and "task_start" in open(log).read()) and time.monotonic() < until:
+                time.sleep(0.02)
+            os.kill(run.pid, signal.SIGTERM)        # what `timeout` does: the process, then its whole group
+            os.killpg(run.pid, signal.SIGTERM)
+            _, err = run.communicate(timeout=60)
+        finally:
+            run.kill()
+            fake.shutdown()
+            fake.server_close()
+        with open(os.path.join(folder, "run", "summary.json"), encoding="utf-8") as f:
+            summary = json.load(f)
+        self.assertEqual((err, summary["stopped"]), ("", "interrupted"))
+        self.assertTrue(summary["not_started"])
+        self.assertNotIn("error", {t["status"] for t in summary["tasks"]})      # the open tasks were finished
         shutil.rmtree(folder)
 
 

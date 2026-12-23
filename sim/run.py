@@ -202,7 +202,9 @@ def main():
 
 
 def _sigterm(*_):
-    raise KeyboardInterrupt   # `timeout` / kill: stop like Ctrl-C, so summary.json is still written
+    """`timeout` or kill: stop like Ctrl-C, so summary.json is still written."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)      # `timeout` signals twice: the process, then its group
+    raise KeyboardInterrupt
 
 
 def check_ports():
@@ -233,11 +235,11 @@ def prepare_folder():
 
 def start_services(processes):
     """The applications and the proxy, each in its own process, like real services. Started ones are added
-    to `processes`."""
+    to `processes`. They get their own session: Ctrl-C must not stop them before the open tasks are finished."""
     from llm import start_proxy
     with open(os.path.join(OUT, "apps.log"), "a") as log:
         processes.append(subprocess.Popen([sys.executable, "-m", "apps.server"], cwd=ROOT, stdout=log,
-                                          stderr=subprocess.STDOUT))
+                                          stderr=subprocess.STDOUT, start_new_session=True))
     wait_ready(120)
     processes.append(start_proxy())
 

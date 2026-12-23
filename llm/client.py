@@ -80,7 +80,8 @@ def start_proxy(logging=True, **env):
     if proxy_up():
         return None
     child_env = {**os.environ, "PROXY_LOGGING": "on" if logging else "off", **{k: str(v) for k, v in env.items()}}
-    proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "proxy", "proxy.py")], cwd=ROOT, env=child_env)
+    proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "proxy", "proxy.py")], cwd=ROOT, env=child_env,
+                            start_new_session=True)      # Ctrl-C reaches the caller, who decides when to stop it
     for _ in range(50):
         if proxy_up():
             return proc
