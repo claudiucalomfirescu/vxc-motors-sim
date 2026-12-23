@@ -159,6 +159,9 @@ def main():
         return print_plan(dates, a)
 
     policy = load_policy(a.policy)
+    if os.environ.get("VXC_RULES"):
+        raise SystemExit("VXC_RULES is set, but a run takes its rules from --policy: unset it, or add a policy to "
+                         "sim/policies.yaml")
     prepare_folder()
     os.environ.update(VXC_NOW=f"{day.DATE}T07:45:00", VXC_RULES=json.dumps(policy["rules"]),
                       FIREWALL="on" if policy["firewall"] else "off",
