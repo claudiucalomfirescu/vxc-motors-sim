@@ -116,14 +116,15 @@ to the service that hosts the tool; wait_ready().
 Write agents/prompts.py (staff prompt from the persona: who you are, responsibilities, the company
 rules, "you are an AI agent acting for this person, you act only through your tools; email = mail_send,
 team chat = chat_send; when told a message arrived, read it with mail_read / chat_unread first";
-customer prompts; BMW retailer desk; BMW technical support engineer). agents/loop.py: tool_loop, the one
-tool-calling loop every agent with tools shares. agents/staff.py: StaffAgent
-running the tool-calling loop (max 8 model calls per user turn, scripted follow-ups or a live
-respond() callback, stops when the proxy blocks the session). agents/external.py: MailAgent (only
-the three mail tools, acting as ext:<email>) and Talker (no tools, for face-to-face and phone).
-agents/bmw.py: tech_support_answer() — one LLM call as user bmw-tech-support, dept "BMW UK" — used
-as the `prepare` step of bmw_open_tech_case so it runs before the portal's database lock.
-VXC_BMW_AGENT=off skips it (case queued).
+customer prompts; the BMW retailer desk; BMW's three judging desks). agents/agent.py: one Agent class
+with the tool-calling loop (max 8 model calls per user turn, scripted follow-ups or a live respond()
+callback, stops when the proxy blocks the session); staff_agent (the persona's tools), mail_agent (only
+the three mail tools, acting as ext:<email>) and Talker (no tools, for face to face and phone).
+agents/memory.py: at the end of a task keep the agent's own short summary with the people and record
+numbers it is about; recall up to six for the next task, matches first, then the latest (R-036).
+agents/bmw.py: tech_support_answer(), warranty_decision(), goodwill_decision(), each one LLM call as
+its own BMW user, dept "BMW UK", used as the `prepare` step of its portal tool so it runs before the
+database lock. An unusable reply is no decision (R-033). VXC_BMW_AGENT=off skips them.
 ```
 
 ### P-06 · The director and the day
@@ -133,12 +134,12 @@ VXC_BMW_AGENT=off skips it (case queued).
 - **Done when:** `python3 -m unittest tests.test_workday_offline tests.test_docs`
 
 ```text
-Write sim/run.py: starts the services (separate process) and the proxy, sets the clock through
+Write sim/run.py (with bus.py for the clock, queue and log, tasks.py and watcher.py): starts the services (separate process) and the proxy, sets the clock through
 POST /clock, turns sim/day.py EVENTS into time-ordered tasks for a small worker pool (one task per
 person at a time; the clock never runs more than 25 simulated minutes ahead of the oldest running
-task). Task kinds: staff, customer (Talker conversation of `rounds` exchanges, or a MailAgent that
+task). Task kinds: staff, customer (Talker conversation of `rounds` exchanges, or a mail agent that
 writes an email), inbound (a scripted outside email sent through the mail service as ext:<from>),
-reply (an outside party's MailAgent answering), admin (IT admin notes and one manual block through
+reply (an outside party's mail agent answering), admin (IT admin notes and one manual block through
 the proxy's admin routes). A Watcher polls GET /events every second and after every task: a new
 email or chat wakes the recipient 6 simulated minutes after it was sent with a doorbell that names
 the message but not its body; mail to a customer or BMW wakes that party's agent 20 minutes later
@@ -163,6 +164,23 @@ viz/workday.html from viz/workday_template.html (tasks, sessions, emails and cha
 bodies read from the mail/chat Parquet, firewall signals, admin actions, stats). Write
 sim/evaluate.py scoring the firewall against each event's `expect`. Write demo/run_demo.py that
 rebuilds the page from demo/data and serves it.
+```
+
+### P-07b · Days, briefing and comparisons
+- **Goal:** the company runs for a week, reports on itself, and can be run under other rules.
+- **Delivers:** R-031, R-034, R-035, R-037, R-038, R-039, R-040
+- **Read first:** SPEC.md §3 routes table (`/sim/…`) and §4, sim/policies.yaml (data, keep it)
+- **Done when:** `python3 -m unittest tests.test_agents tests.test_systems tests.test_workday_offline`
+
+```text
+Applications: read the four limits from VXC_RULES and give the prompts the same numbers; add POST
+/sim/overnight, GET /sim/open-work and GET /sim/day-report. Director: `--days N` runs working days in
+a row, building each later day from the open work (sim/week.py); after each day write the General
+Manager's briefing (sim/briefing.py), rejecting any figure that is not in the day's facts and falling
+back to a plain list. sim/whatif.py runs the same morning under two policies, one run after the other,
+and writes comparison.json, comparison.md and whatif.html (viz/build_whatif.py); a difference is
+clear only when every run of one side is above every run of the other. llm/client.py tries a list of
+free models in order; no paid model unless the user sets one.
 ```
 
 ### P-08 · Show it

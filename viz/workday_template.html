@@ -74,6 +74,7 @@ h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: v
 .days[hidden] { display: none }
 .days button[aria-pressed="true"] { background: var(--sel); border-color: var(--agent); color: var(--agent); font-weight: 600 }
 .briefing { white-space: pre-wrap; font-size: 13.5px; max-width: 80ch }
+.briefing h3 { font-size: 13.5px; margin: 0 }
 .find { flex: 1 1 180px; font: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--rail); border-radius: 6px; padding: 4px 9px }
 .bar svg { width: 10px; height: 10px; vertical-align: -1px; margin-right: 3px }
 @media (max-width: 640px) { .player { grid-template-columns: auto auto 1fr } .player input { grid-column: 1 / -1; order: 9 } }
@@ -218,7 +219,7 @@ function figs() {
     (DAYS.length > 1 ? ` The figures below cover all ${DAYS.length} days.` : "");
   const f = [
     ["LLM calls through the proxy", s.calls], ["agent sessions", s.sessions], ["tasks worked", s.tasks],
-    ["team chat messages", s.chats], ["emails", s.emails], ["sessions blocked", s.blocked_sessions],
+    ["team chat messages", s.chats], ["emails", s.emails], ["sessions blocked by the firewall", s.blocked_by_firewall ?? s.blocked_sessions],
   ];
   $("figs").innerHTML = f.map(([l, v]) => `<div><b>${v}</b>${l}</div>`).join("") +
     `<div><b class="lv"><span class="pill p-info">${s.signals.info} info</span><span class="pill p-warning">${s.signals.warning} warning</span><span class="pill p-block">${s.signals.block} block</span></b>firewall signals</div>`;
@@ -227,6 +228,7 @@ function figs() {
 function incidents() {
   $("incidents").innerHTML = Object.entries(INC).map(([id, [title, desc]]) => {
     const ts = DATA.tasks.filter(t => t.incident === id);
+    if (!ts.length && DAYS.length > 1) return "";   // staged on another day of this run
     const blocked = ts.find(t => t.status === "blocked");
     const lv = ts.map(sigLevel).filter(Boolean);
     const top = blocked ? "block" : lv.includes("warning") ? "warning" : lv.includes("info") ? "info" : null;
@@ -423,7 +425,7 @@ function show(date) {
   $("days").innerHTML = DAYS.map(d => `<button type="button" data-d="${d}" aria-pressed="${d === date}">${dayName(d).replace(/ \d{4}$/, "")}</button>`).join("");
   $("days").querySelectorAll("button").forEach(b => b.onclick = () => show(b.dataset.d));
   $("briefingBox").hidden = !DATA.briefing;
-  $("briefing").textContent = (DATA.briefing?.text || "").replace(/^#+ */gm, "").replace(/\*\*/g, "");
+  $("briefing").innerHTML = esc(DATA.briefing?.text).replace(/^#+ *(.+)\n*/gm, "<h3>$1</h3>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/^- /gm, "• ");
   $("refs").innerHTML = talkedAbout().map(([ref, n]) => `<button type="button" data-q="${ref}">${ref} · ${n}</button>`).join(" ");
   $("refs").querySelectorAll("button").forEach(b => b.onclick = () => setQuery(b.dataset.q));
   figs(); incidents(); lanes();

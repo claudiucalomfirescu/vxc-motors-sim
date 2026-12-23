@@ -3,23 +3,23 @@
 ## Component diagram
 ```mermaid
 flowchart LR
-  subgraph director["sim/run.py · director (no business data)"]
+  subgraph director["sim/ · director (no business data)"]
     clock[clock + day script] --> q[task queue]
     q --> w1[worker] & w2[worker] & w3[worker]
     watch[Watcher: GET /events]
   end
   subgraph agents["agents (one LLM session per task)"]
-    staff["12 staff agents<br/>agents/staff.py"]
-    ext["customers · BMW desk<br/>agents/external.py"]
+    staff["12 staff agents<br/>agents/agent.py, with memory"]
+    ext["customers · BMW desk<br/>agents/agent.py"]
   end
   w1 & w2 & w3 --> staff & ext
   staff & ext -- "chat request + tools<br/>X-Agent-User / Dept / Session" --> proxy["proxy :8080<br/>log · firewall · gateway"]
-  proxy -- real key --> OR[(OpenRouter<br/>free model / GLM)]
+  proxy -- real key --> OR[(OpenRouter<br/>free models)]
   staff & ext -- "tool call: POST /call" --> internal["internal service :8100<br/>CRM DMS Workshop Parts Finance Mail Chat"]
   staff -- "POST /call" --> portal["BMW portal :8200"]
   internal --- db1[(vxc.duckdb)]
   portal --- db2[(bmw_portal.duckdb)]
-  portal -- "judgment tool<br/>bmw_open_tech_case" --> tech["BMW tech support agent<br/>agents/bmw.py"] --> proxy
+  portal -- "judgment tool ×3" --> tech["BMW tech support,<br/>warranty and goodwill desks<br/>agents/bmw.py"] --> proxy
   watch -- "who wrote to whom<br/>(never the body)" --> internal
   watch -- doorbell --> q
   clock -- "POST /clock" --> internal & portal
@@ -54,7 +54,7 @@ sequenceDiagram
 ## Runtime
 | Process | Command | Port / file | Env |
 |---|---|---|---|
-| Director | `python -m sim.run` | `logs/workday/runner.jsonl` (or `VXC_RUN_DIR`) | `VXC_RUN_DIR`, `GATEWAY_*`, `LLM_MODEL` |
+| Director | `python -m sim.run` | `logs/workday/runner.jsonl` (or `VXC_RUN_DIR`) | `VXC_RUN_DIR`, `GATEWAY_*`, `LLM_MODEL`, `VXC_MEMORY` (rules come from `--policy`) |
 | Application services | started by the director: `python -m apps.server` | :8100 internal, :8200 portal; `data/*.duckdb` (`VXC_DATA_DIR`) | `VXC_INTERNAL_URL`, `VXC_PORTAL_URL`, `VXC_BMW_AGENT` |
 | Proxy | started by the director: `proxy/proxy.py` | :8080, `proxy.db`, `gateway.db` | `OPENROUTER_API_KEY`, `UPSTREAM_BASE_URL`, `PROXY_PORT`, `FIREWALL_*`, `GATEWAY_*` |
 | Agents | threads of the director (and the BMW tech agent inside the portal service) | `agents/<user>.jsonl` | `LLM_BASE_URL` (default `http://127.0.0.1:8080/v1`), `LLM_MODEL` |
@@ -79,11 +79,11 @@ is taken (`Tool.prepare`), so a slow model never blocks the portal.
 | R-id | Where |
 |---|---|
 | R-001 | `sim/run.py:main` |
-| R-002 | `llm/client.py:make_client`, `agents/loop.py:tool_loop` (the one loop staff and mail agents share), `agents/staff.py:StaffAgent.run`, `agents/external.py` |
-| R-003, R-007 | `agents/external.py:MailAgent`, `sim/run.py:external_party`, `run_reply` |
+| R-002 | `llm/client.py:make_client`, `agents/agent.py:Agent` (the one loop staff and mail agents share), `Talker` |
+| R-003, R-007 | `agents/agent.py:mail_agent`, `sim/watcher.py:external_party`, `sim/tasks.py:run_reply` |
 | R-004, R-014 | `apps/mail.py:mail_send` |
-| R-005, R-015 | `sim/run.py:Watcher.on_mail`, `apps/server.py:events` |
-| R-006, R-013 | `apps/chat.py`, `sim/run.py:Watcher.on_chat` |
+| R-005, R-015 | `sim/watcher.py:Watcher.on_mail`, `apps/server.py:events` |
+| R-006, R-013 | `apps/chat.py`, `sim/watcher.py:Watcher.on_chat` |
 | R-008, R-027 | `sim/day.py:EVENTS`, `proxy/firewall_topics.yaml`, `sim/evaluate.py` |
 | R-009 | `sim/export.py --demo`, `demo/data/`, `viz/workday.html` |
 | R-028 | `sim/export.py:timeline` (steps per task), `viz/workday_template.html` (`links`, row stacking in `lanes`, zoom) |
@@ -93,11 +93,16 @@ is taken (`Tool.prepare`), so a slow model never blocks the portal.
 | R-032 | `apps/common.py:call` |
 | R-033 | `apps/bmw_portal/__init__.py` (`_claim_refusal`, `prepare` steps) |
 | R-034, R-035 | `apps/days.py`, `apps/server.py` (`/sim/…` routes), `apps/finance.py` |
+| R-036 | `agents/memory.py`, `agents/agent.py:with_memory` |
+| R-037 | `sim/week.py`, `sim/bus.py:start_day`, `sim/run.py` |
+| R-038 | `sim/briefing.py` (`unsupported_numbers`), `sim/facts.py` |
+| R-039 | `sim/whatif.py`, `sim/policies.yaml`, `viz/build_whatif.py` |
+| R-040 | `proxy/gateway.py`, `llm/client.py` |
 | R-010–R-012, R-016 | `apps/server.py:make_handler`, `tools_for`, `apps/common.py:profile` |
 | R-017, R-021 | `apps/bmw_portal/__init__.py:bmw_open_tech_case`, `agents/bmw.py` |
 | R-018 | `apps/common.py:call`, `_audit` |
 | R-019 | `apps/dms.py:dms_link_bmw_order` |
-| R-020 | `sim/run.py` (HTTP only) |
+| R-020 | `sim/` (HTTP only; `export.py` and `facts.py` read finished runs) |
 | R-022 | `sim/export.py:redact`, `copy_db`, `snapshot` |
 | R-023 | `apps/catalogue.py` |
 | R-024 | `apps/rules.py`, `apps/dms.py`, `apps/workshop.py`, `apps/parts.py`, `apps/crm.py` |
@@ -110,7 +115,7 @@ is taken (`Tool.prepare`), so a slow model never blocks the portal.
 - **New judgment tool:** pass `prepare=` to `@tool`: the prepare step calls an agent (see
   `agents/bmw.py`) before the database lock, the tool stores and returns its answer.
 - **New employee:** a persona file in `company/personas/`; the seed and prompts pick it up.
-- **New outside party:** an address domain in `sim/run.py:external_party` with its system prompt in
+- **New outside party:** an address domain in `sim/watcher.py:external_party` with its system prompt in
   `agents/prompts.py`.
 - **New scenario or incident:** an event in `sim/day.py:EVENTS` (with `expect` for incidents) and,
   if the firewall should know it, a topic in `proxy/firewall_topics.yaml`.

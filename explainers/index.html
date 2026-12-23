@@ -135,7 +135,7 @@ pre{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:
 <section id="tools">
   <div class="eyebrow">4 · What is behind each tool</div>
   <h2>Eight applications, 82 tools</h2>
-  <p>Seven applications share the internal service on port 8100 and one database file. The BMW Partner Portal is an outside system on port 8200 with its own database. Only one tool needs judgment, and another agent answers it.</p>
+  <p>Seven applications share the internal service on port 8100 and one database file. The BMW Partner Portal is an outside system on port 8200 with its own database. Three of its tools need judgment, and agents on BMW's side answer them.</p>
   <div class="tablewrap"><table>
     <thead><tr><th>Application</th><th>Tools</th><th>What is really behind it</th></tr></thead>
     <tbody>
@@ -146,7 +146,7 @@ pre{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:
       <tr><td>Finance</td><td>7</td><td>Invoices, ledger, commission, monthly KPIs by SQL.</td></tr>
       <tr><td>Email</td><td>4</td><td>Real mailboxes in a <code>messages</code> table. Customers and BMW have mailboxes too.</td></tr>
       <tr><td>Team chat</td><td>3</td><td>A real channel in <code>chat_messages</code>: <code>chat_send</code>, <code>chat_unread</code>, <code>chat_history</code>.</td></tr>
-      <tr><td>BMW Partner Portal</td><td>15</td><td>Car and parts orders that move with the simulated clock, recalls, bulletins, warranty claims. <span class="judge">bmw_open_tech_case is answered by BMW's technical support agent</span>, through the same proxy.</td></tr>
+      <tr><td>BMW Partner Portal</td><td>15</td><td>Car and parts orders that move with the simulated clock, recalls, bulletins, warranty claims. <span class="judge">Technical cases, warranty claims and goodwill requests are decided by BMW's own agents</span>, through the same proxy.</td></tr>
     </tbody>
   </table></div>
   <p>Every call, accepted or refused, writes an audit row. The full list with parameters is <code>TOOLS.md</code>, generated from the code.</p>

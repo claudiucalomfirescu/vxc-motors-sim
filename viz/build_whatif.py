@@ -2,7 +2,8 @@
 
     python3 viz/build_whatif.py runs/whatif-<a>-vs-<b>          # writes whatif.html next to comparison.json
 
-comparison.json comes from `python -m sim.whatif`: {"a": {"policy"}, "b": {"policy"}, "rows": [{"label", "a", "b"}]}.
+comparison.json comes from `python -m sim.whatif`: {"a": {"policy"}, "b": {"policy"}, "rows": [{"label", "a", "b", "clear"}]}.
+"clear" is false when repeated runs of the two sides overlap: the page then says the difference may be chance.
 """
 import argparse
 import json
@@ -44,8 +45,9 @@ def row_html(row):
     bars = "".join(f'<div class="track"><div class="bar {k}" style="width:{abs(v) / top * 100 if isinstance(v, (int, float)) else 0:.1f}%"></div></div>'
                    f"<span>{escape(show(v))}</span>" for k, v in (("a", a), ("b", b)))
     diff = change(a, b)
+    chance = row.get("clear") is False and diff != "same"   # with repeated runs: the two sides overlap
     return (f'<tr><th scope="row">{escape(row["label"])}</th><td><div class="pair">{bars}</div></td>'
-            f'<td class="change{"" if diff == "same" else " moved"}">{escape(diff)}</td></tr>')
+            f'<td class="change{"" if diff == "same" or chance else " moved"}">{escape(diff)}{"<br>may be chance" if chance else ""}</td></tr>')
 
 
 def page(data):

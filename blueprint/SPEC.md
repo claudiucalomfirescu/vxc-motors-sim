@@ -27,10 +27,12 @@
 | C-01 | Company (`company/`) | 12 personas: role, department, manager, email, which apps they may use, personality, risk profile; business rules | — | persona frontmatter |
 | C-02 | Applications (`apps/`) | The 8 apps as tools over DuckDB, rules enforcement, audit of every call; seeded history Jan–Oct 2026 and the 07:45 morning of the day | tool calls | JSON results, audit rows |
 | C-03 | Services (`apps/server.py`) | Serve the apps over HTTP (K-vxc-tools@1), the notification feed, the clock | HTTP | HTTP |
-| C-04 | Staff agents (`agents/staff.py`, loop in `agents/loop.py`) | One employee working one task: tool-calling loop through the proxy | goal, follow-ups | tool calls, a final answer |
-| C-05 | Outside agents (`agents/external.py`) | Customers and BMW: `MailAgent` (mail tools only) and `Talker` (face to face / phone, no tools) | doorbell or prompt | emails, spoken words |
-| C-06 | BMW technical support agent (`agents/bmw.py`) | Writes the answer of the judgment tool `bmw_open_tech_case` | case + BMW facts | answer text |
-| C-07 | Director (`sim/run.py`, `sim/day.py`) | Clock, timeline of the day, task queue, worker pool, doorbells, IT admin actions, budget stop | day script, `/events` | `runner.jsonl`, `summary.json` |
+| C-04 | Agents (`agents/agent.py`) | One `Agent` class with the tool-calling loop. `staff_agent`: an employee with the tools of their applications | goal, follow-ups, remembered notes | tool calls, a final answer |
+| C-05 | Outside agents (`agents/agent.py`) | Customers and BMW: `mail_agent` (mail tools only) and `Talker` (face to face or phone, no tools) | doorbell or prompt | emails, spoken words |
+| C-06 | BMW's desks (`agents/bmw.py`) | Answer the judgment tools: `bmw-tech-support`, `bmw-warranty-desk`, `bmw-goodwill-desk` | case, claim or request + BMW facts | an answer or a decision with its reason |
+| C-07 | Director (`sim/`) | `run.py` starts and stops everything, one day after another; `bus.py` clock, task queue, run log; `watcher.py` the doorbell; `tasks.py` one function per kind of task; `day.py` Tuesday, `week.py` the days after | script, `/events`, open work | `runner.jsonl`, `summary.json` |
+| C-12 | Memory (`agents/memory.py`) | Keeps the short note a person makes at the end of a task and hands the relevant ones to their next task | task results | `memory/<user>.jsonl` |
+| C-13 | Briefing and comparison (`sim/briefing.py`, `sim/facts.py`, `sim/whatif.py`) | The General Manager's end-of-day briefing with checked figures; the same day under two policies | day report, run log, `sim/policies.yaml` | `briefings/`, `comparison.json`, `whatif.html` |
 | C-08 | Proxy (`proxy/`) | Log, firewall, gateway; holds the real key | agent HTTP | `proxy.db`, `gateway.db` |
 | C-09 | LLM layer (`llm/`) | Client with identity headers; the agent's own log | — | `agents/<user>.jsonl` |
 | C-10 | Export & evaluation (`sim/export.py`, `sim/evaluate.py`) | Snapshot a run (secrets scrubbed), bake the timeline page, score the firewall | run folder | `runs/<run-name>/`, `demo/data/`, `viz/workday.html` |
@@ -87,15 +89,17 @@ A run folder (`runs/<run-name>/`, and the shipped `demo/data/`) contains:
 | `proxy.db` | the proxy's SQLite log, K-log-schema@2 (calls, signals, admin_actions) |
 | `gateway.db` | the gateway's answer cache (replay with `GATEWAY_CACHE=replay`) |
 | `agents/<user>.jsonl` | each agent's own log: `session_start, request, response, tool, error, session_end` |
-| `runner.jsonl` | director timeline, one JSON object per line: `{"ts","sim","event", task?, task_kind?, actor?, title?, incident?, …}`; events `day_start, task_start, session_start, tool, followup, blocked, task_end, mail, chat, inbound_mail, external_mail, customer_says, deferred, admin, stopped, day_end` |
+| `runner.jsonl` | director timeline, one JSON object per line: `{"ts","sim","event", task?, task_kind?, actor?, title?, incident?, …}`; events `day_start, task_start, session_start, tool, followup, blocked, task_end, mail, chat, inbound_mail, external_mail, customer_says, deferred, admin, carried_over, briefing, stopped, day_end`. Every row has the simulated `date`; `task_start` has `remembered` |
 | `summary.json` | `{"date","calls","minutes","stopped","tasks":[{"task","actor","title","sim","incident","session","status","calls","firewall"}],"not_started"}` |
+| `memory/<user>.jsonl` | what each person remembers: `{"date","time","title","note","about"}` |
+| `briefings/<date>.json`, `.md` | the General Manager's briefing: `{"date","facts","text","written_by"}` |
 | `systems/<db>/<table>.parquet` | end-of-day copy of both databases |
 
 ### Contracts we depend on
 | Contract | Owner | What we rely on |
 |---|---|---|
 | `K-openai-chat@1` | external | `POST /v1/chat/completions` with `tools` / `tool_calls` |
-| `K-agent-headers@1` | llm-proxy-log | We send `X-Agent-User` (persona id, `customer-<slug>`, `bmw-retailer-support`, `bmw-tech-support`), `X-Agent-Id` (= user), `X-Agent-Dept`, `X-Session-Id` (one per task), and labels `X-Agent-Role`, `-Org` (`vxc-motors` / `external` / `bmw`), `-Kind`, `-Task`, `-Sim-Time`, `-Title`, `-Incident` |
+| `K-agent-headers@1` | llm-proxy-log | We send `X-Agent-User` (persona id, `customer-<slug>`, `bmw-retailer-support`, `bmw-tech-support`, `bmw-warranty-desk`, `bmw-goodwill-desk`, `gm-assistant` for the briefing), `X-Agent-Id` (= user), `X-Agent-Dept`, `X-Session-Id` (one per task), and labels `X-Agent-Role`, `-Org` (`vxc-motors` / `external` / `bmw`), `-Kind`, `-Task`, `-Sim-Time`, `-Title`, `-Incident` |
 | `K-log-schema@2` | llm-proxy-firewall | `calls` (agent, session, labels, request, response, route, firewall_level), `signals`, `admin_actions`; admin endpoints `POST /v1/firewall/sessions/<id>/{note,block}` |
 | `K-firewall-rules@1` | llm-proxy-firewall | our topic file `proxy/firewall_topics.yaml` (discount fraud, customer PII leak, credential sharing, competitor poaching, harassment, unsupported approval claims) |
 
@@ -133,16 +137,21 @@ A run folder (`runs/<run-name>/`, and the shipped `demo/data/`) contains:
 | R-028 | The day timeline page MUST show, for each task, its tool calls in order (what the LLM asked for, what the application answered), and every email and chat as a link from the sender's lane to the recipient's; bars MUST NOT cover each other. | test `test_R028_timeline_has_steps_and_links` |
 | R-029 | The README's pictures MUST be drawn from recorded data by `viz/build_readme_visuals.py`, never by hand: every message of the day passes through the proxy node, the clock holds at each staged incident, and the build fails if an incident's quote is not in the recording. | test `test_R029_readme_pictures_match_the_recording` |
 | R-030 | The day timeline page MUST be able to play the day in order (hiding what has not happened yet, holding at incidents) and to find every message that mentions a name or a record number. A run of several days shows one day at a time. | manual: open `viz/workday.html`, press Play, choose a record number |
-| R-031 | Four limits MUST be changeable for one run with `VXC_RULES` (JSON): `consultant_discount_pct` 3, `manager_discount_pct` 8, `goodwill_manager_gbp` 500, `stock_orders_per_week` 3. Applications and prompts read the same values; the seeded past does not change; an unknown name is an error. | tests `test_systems.PolicyTest` |
+| R-031 | Four limits MUST be changeable for one run with `python -m sim.run --policy NAME` (`sim/policies.yaml`; the applications read them from `VXC_RULES`, JSON): `consultant_discount_pct` 3, `manager_discount_pct` 8, `goodwill_manager_gbp` 500, `stock_orders_per_week` 3. Applications and prompts read the same values; the seeded past does not change; an unknown name is an error. | tests `test_systems.PolicyTest` |
 | R-032 | Every tool call MUST be checked against its spec before it runs: harmless slips are repaired (`"5"` becomes 5, `null` and `""` mean not given); unknown arguments and values outside the list are refused with the reason. | tests `test_systems.ArgumentsTest` |
-| R-033 | Warranty claims and goodwill requests to BMW MUST be decided inside the tool call by BMW's agent, within limits set in code: an approval number is required, a car out of warranty or a recall not open for it is rejected without asking, at most 2,500 GBP per claim, BMW's goodwill share at most 75 %. Without a usable answer a fixed rule decides after 3 days. | tests `test_systems.ClaimsTest` |
+| R-033 | Warranty claims and goodwill requests to BMW MUST be decided inside the tool call by BMW's agent, within limits set in code: an approval number is required, a car out of warranty or a recall not open for it is rejected without asking, at most 2,500 GBP per claim, BMW's goodwill share at most 75 %. A reply that is not a usable decision counts as no decision: a fixed rule then decides after 3 days. | tests `test_systems.ClaimsTest`, `test_R033_*`, `test_claims` |
 | R-034 | `finance_day_report` and `GET /sim/day-report` MUST give the same internal numbers for a day. | test `test_day_report_counts_the_day` |
 | R-035 | `POST /sim/overnight` MUST carry open work into the next day, keep the ledger balanced, and give the same night for the same state. | tests `test_systems.DaysTest` |
+| R-036 | Every task MUST start with up to six short notes the person made in earlier tasks (first those about the people and records the goal names, then the latest), marked as notes and not as proof of an approval. Notes MUST cost no extra LLM call. `VXC_MEMORY=off` turns them off. | tests `test_R036_later_tasks_start_with_what_the_person_remembers`, `test_R036_recall_prefers_what_the_goal_is_about` |
+| R-037 | `--days N` MUST run N working days in a row: each later day starts from `POST /sim/overnight` and the open work the applications report; messages for people who are off, and work that would start after 19:00, wait for the next morning. | tests `test_R037_the_second_day_follows_the_first`, `test_R037_days_are_working_days` |
+| R-038 | Each day MUST end with a briefing for the General Manager made from the applications' day report and the run log. A figure that is not in those facts MUST be rejected; after one retry the program writes the plain list. | tests `test_R038_the_day_ends_with_a_briefing`, `test_R038_invented_figures_are_found`, `test_R038_the_briefing_exists_without_a_model` |
+| R-039 | `sim.whatif` MUST run the same seeded morning under two policies and compare them, and MUST NOT call a difference clear unless every run of one side is above every run of the other. | tests `test_R039_without_the_firewall_nothing_is_stopped`, `test_R039_a_difference_needs_separated_runs` |
+| R-040 | Agents MUST use only free models by default and move to the next one when a model is busy, down or gone (the gateway's `GATEWAY_FREE_MODELS`, in order; `LLM_MODEL` is asked first). | tests `test_R040_a_busy_broken_or_retired_model_is_replaced_by_the_next_free_one`, `test_R040_every_default_model_is_free` |
 
 ## 5. Quality bars
 | Id | Bar | Check |
 |---|---|---|
-| R-101 | A live day MUST stay under the budget: the director passes `GATEWAY_FREE_RPM` / `GATEWAY_PAID_RPM` (15/min for the recorded day) and `GATEWAY_SPEND_CAP_USD` (default 4) to the proxy, and stops starting tasks at `--max-calls`. | manual: DEMO.md "Live" step, `summary.json` calls and minutes |
+| R-101 | A live day MUST cost nothing unless the user asks for more: the paid fallback is off by default, the proxy paces calls (`GATEWAY_FREE_RPM`), and the director stops starting tasks at `--max-calls` per day. With `GATEWAY_PAID_MODEL` set, `GATEWAY_SPEND_CAP_USD` is the most paid calls may cost per UTC day. | manual: DEMO.md "Live" step, `summary.json` calls and minutes |
 | R-102 | The whole offline day (fake LLM) MUST finish in under 5 minutes on a laptop. | test `test_R102_offline_day_is_fast` |
 | R-103 | Customer data in the seed MUST be fictional (`*.example` domains, generated names). | manual: `data/parquet/internal/customers.parquet` |
 
