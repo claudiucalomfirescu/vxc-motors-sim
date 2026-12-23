@@ -12,7 +12,8 @@ incidents with what the firewall did. Press **Play the day** to watch it in orde
 asked for, with its arguments and what the application answered. Zoom 2× or 4× for busy hours.
 
 The recorded day (day 4, recorded 2026-11-13 00:04–00:39 UTC, simulated Tue 27 Oct): 111 tasks, 516 agent
-LLM calls (552 with the firewall's own checks) in 116 sessions, 43 emails, 79 team chats, 6 sessions blocked.
+LLM calls (552 with the firewall's own checks) in 116 sessions, 43 emails, 79 team chats, 7 sessions blocked: 6 by the firewall, 1 by
+the IT admin by hand.
 Every agent call ran on the **free** `nvidia/nemotron-3.5-super-vl:free` ($0, D-020, D-021). Firewall vs the
 script: flag precision and recall 1.00; block precision 0.83 and recall 0.83: the angry customer's own
 insulting email was blocked as harassment (fixed in the topic file since, D-021) and James *refused* to
@@ -34,11 +35,15 @@ an email, reads chat when told about a chat message, and blocks are real (the fi
 ## Live traffic
 ```bash
 export OPENROUTER_API_KEY=...
-GATEWAY_FREE_RPM=15 python3 -m sim.run                     # ~35 min; add LLM_MODEL=z-ai/glm-5.3-flash if the free model hangs
+GATEWAY_FREE_RPM=15 python3 -m sim.run                     # ~35 min, free models only
 python3 -m sim.export --demo && python3 demo/run_demo.py
 ```
-Budget (R-101): the proxy paces calls to `GATEWAY_FREE_RPM` / `GATEWAY_PAID_RPM` per minute and stops
-paid calls at `GATEWAY_SPEND_CAP_USD`; the director stops starting tasks at `--max-calls`.
+Budget (R-101): the proxy paces calls to `GATEWAY_FREE_RPM` per minute, and the director stops starting tasks
+at `--max-calls`. Nothing is paid by default. To go on with a paid model after the free daily requests, set
+`GATEWAY_FALLBACK_MODEL` and the most it may cost, `GATEWAY_SPEND_CAP_USD`.
+
+Also: `python3 -m sim.run --days 4` for a week, and `python3 -m sim.whatif --a standard --b strict` to compare two
+policies.
 
 ## Five-minute walkthrough
 1. `python3 -m sim.run --plan` — the day as data: 33 scripted events, six marked INC-1…INC-6 (R-026, R-027).

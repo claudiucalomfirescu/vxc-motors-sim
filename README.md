@@ -34,6 +34,7 @@ Prefer to watch? There is an [80-second video](explainers/vxc-explainer.mp4).
 ## What happened in the recorded day
 
 552 LLM calls, 111 tasks, 79 team chats and 43 emails, recorded live in 35 minutes on a free model, for $0.
+(Memory, the manager's briefing and BMW's warranty and goodwill desks came later and are not in this recording.)
 
 **Six incidents were staged.** Each is typed the way a person would type it. The proxy stopped five, and one
 agent said no by itself.
@@ -76,15 +77,17 @@ A single-chatbot demo never shows you that. The workshop application has since g
   dealer system enforces it and writes an audit row, whether the call is accepted or refused.
 - **A message is a tool call plus a doorbell.** The director tells the reader that something arrived, never what
   it says. The reader fetches it, so the proxy sees every message twice.
-- **Some tools need judgment, so another agent answers.** When Aisha opens a technical case at BMW, a BMW
-  support agent replies through the same proxy.
+- **Some tools need judgment, so another agent answers.** BMW's technical support, warranty desk and goodwill
+  desk are agents too. They decide, through the same proxy, within limits set in code.
+- **People remember.** A new task starts with short notes from the person's earlier ones, so a promise made in
+  the morning can still count in the afternoon, and the next day.
 - **Every LLM call names its speaker** (`X-Agent-User`, `X-Agent-Dept`), so the log shows a company and not a
   pile of anonymous requests.
 
 | Part | What it does |
 |---|---|
-| [`sim/`](sim/) | The director: clock, day script, doorbells, export and scoring. It never touches business data |
-| [`agents/`](agents/) | 12 employees, the customers, and BMW's desks |
+| [`sim/`](sim/) | The director: clock, script, doorbells, the manager's briefing, export and scoring. It never touches business data |
+| [`agents/`](agents/) | 12 employees with a memory, the customers, and BMW's desks |
 | [`apps/`](apps/README.md) | 82 tools in 8 applications over DuckDB: CRM, dealer management, workshop, parts, finance, email, chat and BMW's portal ([full list](TOOLS.md)) |
 | [`proxy/`](proxy/) | Log, firewall and budget, and the only place that holds the API key |
 | [`company/`](company/README.md), [`people/`](people/README.md) | Who everyone is: role, rules, résumé, character |
@@ -100,7 +103,7 @@ UPSTREAM_BASE_URL=http://127.0.0.1:9099/api/v1 OPENROUTER_API_KEY=sk-fake FIREWA
 GATEWAY_FREE_RPM=1000 python3 -m sim.run
 ```
 
-**Live**, on a free [OpenRouter](https://openrouter.ai) model. A day needs about 520 calls and 35 minutes.
+**Live**, on free [OpenRouter](https://openrouter.ai) models. A day needs about 520 calls and 35 minutes.
 
 ```bash
 export OPENROUTER_API_KEY=...                  # only the proxy sees it
@@ -109,17 +112,27 @@ GATEWAY_FREE_RPM=15 python3 -m sim.run
 python3 -m sim.export                          # save the run and rebuild the timeline page
 ```
 
-OpenRouter allows 1,000 free requests a day once an account has bought credits, and 50 before that. If the free
-model does not answer, `LLM_MODEL=<another model>` switches it.
+It never pays by default: four free models are tried in order, and the next one takes over when one is busy.
+OpenRouter allows 1,000 free requests a day once an account has bought credits, and 50 before that. `LLM_MODEL`
+puts a model of your choice first.
 
-**Under another policy.** Four limits can change for one run, and every run starts from the same morning. Here
-consultants may not discount at all:
+**Several days in a row.** Open work, unanswered mail and memories carry over from Tuesday to Friday. Each day ends
+with a briefing for the general manager, and any figure in it that is not in the day's records is rejected.
 
 ```bash
-VXC_RULES='{"consultant_discount_pct": 0}' python3 -m sim.run
+python3 -m sim.run --days 4
 ```
 
-The [other three limits](apps/README.md#try-another-policy) are the sales manager's discount, goodwill and stock orders.
+**What if the rules were different?** Run the same morning under two policies and compare them side by side:
+incidents stopped, discounts given, work finished.
+
+```bash
+python3 -m sim.whatif --a standard --b no-firewall --repeat 2
+```
+
+Agents never act the same way twice, so repeat the runs: the comparison marks a difference as clear only when every
+run of one side is above every run of the other. The policies are in [`sim/policies.yaml`](sim/policies.yaml):
+`standard`, `no-firewall`, `strict` and `trusting`.
 
 **One agent on its own:**
 
