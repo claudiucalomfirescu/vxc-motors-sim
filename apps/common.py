@@ -318,9 +318,9 @@ def clean_args(t: Tool, args: dict) -> dict:
         raise ToolError(f"unknown argument(s) {sorted(unknown)} for {t.name}")
     out, missing = {}, []
     for k, prm in t.params.items():
-        v = args.get(k)
-        if v is None or (v == "" and prm.type != "string") or (v == "" and prm.enum):
-            if prm.default is inspect.Parameter.empty:
+        v, required = args.get(k), prm.default is inspect.Parameter.empty
+        if v is None or (v == "" and not required):
+            if required:
                 missing.append(k)
             continue
         try:

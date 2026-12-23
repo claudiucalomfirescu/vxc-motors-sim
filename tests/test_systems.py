@@ -147,7 +147,7 @@ class ArgumentsTest(unittest.TestCase):
         fresh()
 
     def test_strings_and_nulls_are_repaired(self):
-        rows = call("tom-becker", "dms_search_stock", {"max_price": "60000", "limit": "3", "fuel": None})
+        rows = call("tom-becker", "dms_search_stock", {"max_price": "60000", "limit": "3", "fuel": None, "model": ""})
         self.assertEqual(len(rows), 3)
         self.assertTrue(all(r["list_price"] <= 60000 for r in rows))
 
