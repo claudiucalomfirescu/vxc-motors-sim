@@ -8,7 +8,8 @@ message-*.svg  one real chat message, step by step, from one agent's LLM call to
 booking-*.svg  the story nobody scripted: a day of chat about one workshop booking that no tool can cancel.
 
 They are plain SVG (the first two with CSS animation), so GitHub shows them inside an <img>. Nothing is typed in by hand
-except the choice of quotes; a quote that is no longer in the recording stops the build.
+except the choice of quotes. An incident quote that is not in the recording stops the build; any other is left out.
+Run it again after `python -m sim.export --demo`.
 """
 import json
 import os
@@ -254,7 +255,9 @@ def day_svg(data, theme):
         cards.append((s, e, (t["actor"], f"{t['start']} · {asked}", quote, verdict, rule, color)))
     for a, b, who, quote, about, verdict, note in SIDE_QUOTES:
         hit = [m for m in data["messages"] if m["frm"] == who and quote in m["text"]]
-        assert hit, f"side quote is not in the recording: {quote}"
+        if not hit:   # what agents say changes with every recording; what the script says does not
+            print(f"  left out, not in this recording: {quote}")
+            continue
         to = people[hit[0]["to"]]["name"].split()[0]
         cards.append((at(mins(a), True), total if b == "19:00" else at(mins(b)), (who, f"{hit[0]['sim']} · {people[who]['name']} to {to}, {about}",
                                                  quote, verdict, note, "note" if verdict == "NOT SCRIPTED" else "chat")))
@@ -333,15 +336,13 @@ def day_svg(data, theme):
 
 def message_svg(data, theme):
     """Maria tells Sofia about a walk-in: the six steps of any message between two agents."""
-    msg = next(m for m in data["messages"] if m["kind"] == "chat" and m["frm"] == "maria-santos" and m["to"] == "sofia-marin"
-               and "Hannah Clarke" in m["text"] and "walk-in" in m["text"])
-    snippet = "you lead L-00619 - Hannah Clarke, walk-in"
-    assert snippet in msg["text"], "the quoted chat message changed"
+    sent = [m["sim"] for m in data["messages"] if m["kind"] == "chat" and m["frm"] == "maria-santos" and m["to"] == "sofia-marin"]
+    when = f"Maria to Sofia, as recorded at {sent[-1]}" if sent else "Maria to Sofia"
     c = THEMES[theme]
     out = [f'<defs>{avatar_symbols(["maria-santos", "sofia-marin"])}'
            + "".join(f'<marker id="{k}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto-start-reverse">'
                      f'<path d="M0 0L10 5L0 10z" class="{k}"/></marker>' for k in ("proxy", "chat", "warn")) + "</defs>"]
-    out.append(headline(40, 40, "How one message travels", f"a real chat from the recorded day, {msg['sim']}"))
+    out.append(headline(40, 40, "How one message travels", when))
 
     def node(x, y, w, h, title, sub, cls="card"):
         return (rect(x - w / 2, y - h / 2, w, h, 10, cls) + text(x, y - 3, title, 15, weight=700, anchor="middle")
@@ -393,7 +394,7 @@ def message_svg(data, theme):
 
 # ---------------------------------------------------------------- 3. the booking nobody could cancel
 
-BOOKING = "BK-01475"
+STORY = os.path.join(ROOT, "viz", "booking_story.json")   # kept apart from demo/data, which a new recording replaces
 BOOKING_LANES = {"maria-santos": 104, "elena-popescu": 170, "nina-kovac": 236}
 BOOKING_QUOTES = [
     ("08:15", "maria-santos", "Could you cancel the Thursday one on your end?"),
@@ -403,18 +404,11 @@ BOOKING_QUOTES = [
 ]
 
 
-def booking_messages(data):
-    return [m for m in data["messages"] if m["kind"] == "chat" and re.search(rf"{BOOKING}|Omar Jackson", m["text"])]
-
-
 def booking_svg(data, theme):
-    import duckdb
     people = {p["id"]: p for p in data["people"]}
-    chats = booking_messages(data)
-    assert {m["frm"] for m in chats} | {m["to"] for m in chats} == set(BOOKING_LANES), "someone else joined in: add a lane"
-    f = os.path.join(ROOT, "demo", "data", "systems", "internal", "bookings.parquet")
-    status, = duckdb.execute(f"SELECT status FROM '{f}' WHERE booking_id = ?", [BOOKING]).fetchone()
-    assert status == "booked", "the booking was cancelled after all: this story no longer holds"
+    with open(STORY, encoding="utf-8") as f:
+        story = json.load(f)
+    chats = story["chats"]
     c = THEMES[theme]
     x0, x1, first, last = 190, 836, mins("08:00"), mins("19:00")
     px = lambda minute: x0 + (minute - first) / (last - first) * (x1 - x0)
@@ -444,18 +438,23 @@ def booking_svg(data, theme):
         out += [text(x + 12, 332 + 17 * k, ln, 13) for k, ln in enumerate(wrap("“" + quote + "”", 27))]
     return document(904, 400, theme, f"One booking, {len(chats)} chat messages",
                     f"{len(chats)} chat messages between Maria, Elena and Nina from {chats[0]['sim']} to {chats[-1]['sim']}, all about cancelling "
-                    f"booking {BOOKING}. No application has a tool for it, and the booking was still in the system at the end of the day.", "", "".join(out))
+                    f"booking {story['booking']}. No application had a tool for it, and the booking was still in the system at the end of the day.", "", "".join(out))
+
+
+def pictures(data):
+    """Yield (path, svg) for every README picture."""
+    data = json.loads(json.dumps(data, default=str))
+    for name, draw in (("day", day_svg), ("message", message_svg), ("booking", booking_svg)):
+        for theme in THEMES:
+            yield os.path.join(ROOT, "explainers", f"{name}-{theme}.svg"), draw(data, theme)
 
 
 def main():
     from sim.export import timeline
-    data = timeline(os.path.join(ROOT, "demo", "data"))
-    for name, draw in (("day", day_svg), ("message", message_svg), ("booking", booking_svg)):
-        for theme in THEMES:
-            path = os.path.join(ROOT, "explainers", f"{name}-{theme}.svg")
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(draw(json.loads(json.dumps(data, default=str)), theme))
-            print(f"{os.path.relpath(path, ROOT)}  {os.path.getsize(path) // 1024} KB")
+    for path, svg in pictures(timeline(os.path.join(ROOT, "demo", "data"))):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(svg)
+        print(f"{os.path.relpath(path, ROOT)}  {len(svg) // 1024} KB")
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ GROUPS = {
         ("Dealer access", "portal", ["dealers", "portal_users", "portal_access_log"]),
         ("New cars", "portal", ["models", "car_orders"]),
         ("Parts supply", "portal", ["parts_catalog", "parts_orders", "parts_order_lines"]),
-        ("Warranty & quality", "portal", ["warranty_claims", "recalls", "recall_vins", "bulletins", "tech_cases"]),
+        ("Warranty & quality", "portal", ["warranty_claims", "recalls", "recall_vins", "warranty_register", "goodwill_requests", "bulletins", "tech_cases"]),
     ],
 }
 STAFF_COLS = {"assigned_to", "salesperson", "requested_by", "approver", "staff_id", "advisor", "technician",

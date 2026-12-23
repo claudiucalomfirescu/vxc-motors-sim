@@ -16,7 +16,7 @@ BEHIND = {
     "crm": "Real service: Python functions over DuckDB tables `customers`, `leads`, `test_drives`, `activities` "
            "(data/vxc.duckdb). Deterministic, no LLM.",
     "dms": "Real service: DuckDB tables `vehicles`, `deals`, `approvals`, `order_requests`, `invoices`. Enforces the "
-           "discount and stock-order approval rules (apps/rules.py). No LLM.",
+           "discount and stock-order approval rules (apps/rules.py; a run can change the limits with VXC_RULES). No LLM.",
     "workshop": "Real service: DuckDB tables `bookings`, `job_cards`, `job_lines`, `time_entries`; goodwill and "
                 "warranty approvals go to `approvals`. No LLM.",
     "parts": "Real service: DuckDB tables `parts`, `parts_movements`, `parts_requests`. No LLM.",
@@ -27,9 +27,10 @@ BEHIND = {
     "chat": "Real chat channel: DuckDB table `chat_messages`. chat_send stores, chat_unread delivers. No LLM inside; "
             "the director wakes the recipient, who reads the text by tool call.",
     "bmw_portal": "External system, separate service and database (data/bmw_portal.duckdb): catalogue, car and "
-                  "parts orders (status advanced by the simulated clock), recalls, bulletins, warranty claims "
-                  "(decided by a fixed rule after 3 days). **bmw_open_tech_case is a judgment tool**: BMW's "
-                  "technical support agent (an LLM, user `bmw-tech-support`, through the proxy) writes the answer.",
+                  "parts orders (status advanced by the simulated clock), recalls, bulletins. **Three tools need "
+                  "judgment** and are answered by BMW's own LLM agents, through the proxy: bmw_open_tech_case, "
+                  "bmw_submit_warranty_claim and bmw_request_goodwill. The portal's code sets their limits, and a fixed "
+                  "rule decides claims after 3 days when no agent answers.",
 }
 
 
@@ -39,9 +40,7 @@ def render():
              "> Every tool is called by an agent over HTTP: `POST <service>/call {\"actor\", \"tool\", \"args\"}`.", ""]
     lines += ["## Applications", "", "| App id | Application | Service | Tools | What is really behind it |",
               "|---|---|---|---:|---|"]
-    by_app = {}
-    for t in REGISTRY.values():
-        by_app.setdefault(t.system, []).append(t)
+    by_app = {app: [t for t in REGISTRY.values() if t.system == app] for app in APP_NAMES}
     for app, ts in by_app.items():
         svc = SYSTEM_DB[app]
         lines.append(f"| `{app}` | {APP_NAMES[app]} | `{svc}` :{DEFAULT_PORTS[svc]} | {len(ts)} | {BEHIND[app]} |")

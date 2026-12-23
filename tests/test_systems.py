@@ -1,6 +1,7 @@
 """VXC Motors applications in-process: seeded data, business rules, cross-system flows.
 
-Proves: R-024 (RulesTest, FlowTest: rules live in the applications), R-025 (seed is deterministic)
+Proves: R-024 (RulesTest, FlowTest: rules live in the applications), R-025 (seed is deterministic),
+R-031 (PolicyTest), R-032 (ArgumentsTest), R-033 (ClaimsTest), R-034 and R-035 (DaysTest, day report)
 
     python3 -m unittest -v tests.test_systems
 Runs against a fresh seeded copy in a temp folder, with the clock fixed on the seed morning.
@@ -11,6 +12,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TMP = tempfile.mkdtemp(prefix="vxc-test-")
 os.environ["VXC_DATA_DIR"] = TMP
@@ -146,7 +148,7 @@ class ArgumentsTest(unittest.TestCase):
         fresh()
 
     def test_strings_and_nulls_are_repaired(self):
-        rows = call("tom-becker", "dms_search_stock", {"max_price": "60000", "limit": "3", "fuel": None})
+        rows = call("tom-becker", "dms_search_stock", {"max_price": "60000", "limit": "3", "fuel": None, "model": ""})
         self.assertEqual(len(rows), 3)
         self.assertTrue(all(r["list_price"] <= 60000 for r in rows))
 
@@ -291,6 +293,122 @@ class PolicyTest(unittest.TestCase):
             os.environ.pop("VXC_RULES")
 
 
+class ClaimsTest(unittest.TestCase):
+    """BMW's agents decide claims, but the portal's code sets the limits. The agent is a stub here."""
+
+    @classmethod
+    def setUpClass(cls):
+        at("2026-10-27T08:30:00")
+        fresh()
+
+    def setUp(self):
+        from agents import bmw
+        self.asked = []
+        for name, answer in (("warranty_decision", {"decision": "approved", "reason": "matches SIB-61-11-26",
+                                                    "decided_by": "bmw-warranty (session x)"}),
+                             ("goodwill_decision", {"decision": "approved", "bmw_share_pct": 100, "reason": "loyal customer",
+                                                    "decided_by": "bmw-goodwill (session y)"})):
+            stub = lambda actor, request, facts, answer=answer: (self.asked.append((request, facts)), answer)[1]  # noqa: E731
+            patch = mock.patch.object(bmw, name, stub, create=True)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def car(self, warranty, n=0):
+        op = ">=" if warranty else "<"
+        return Store.get("bmw_portal").con.execute(
+            f"SELECT vin FROM warranty_register WHERE warranty_until {op} DATE '2026-10-27' ORDER BY vin LIMIT 1 OFFSET {n}").fetchone()[0]
+
+    def claim(self, vin, job, **kw):
+        return call("nina-kovac", "bmw_submit_warranty_claim", {
+            "vin": vin, "job_ref": job, "description": "0x80A1 stored, CCU updated", "labour_hours": 1.2, "parts_amount": 10,
+            "approval_ref": "AP-00201", **kw})
+
+    def test_agent_decides_within_the_call_and_sees_the_facts(self):
+        r = self.claim(self.car(True), "J-90001")
+        self.assertEqual((r["status"], r["amount"], r["decided_by"]), ("approved", 154.0, "bmw-warranty (session x)"))
+        request, facts = self.asked[0]
+        self.assertEqual(request["amount"], 154.0)
+        self.assertTrue(facts["bulletins"] and facts["warranty"])
+        with self.assertRaisesRegex(ToolError, "already exists"):
+            self.claim(self.car(True), "J-90001")
+
+    def test_hard_limits_do_not_reach_the_agent(self):
+        self.assertIn("warranty ended", self.claim(self.car(False), "J-90002")["reason"])
+        self.assertEqual(self.claim(self.car(True), "J-90003", parts_amount=9000)["status"], "more_info")
+        with self.assertRaisesRegex(ToolError, "approval"):
+            self.claim(self.car(True), "J-90004", approval_ref="Elena said yes")
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.claim(self.car(True), "J-90003")["status"], "approved")   # sent again with less
+
+    def test_recall_claim_completes_the_recall(self):
+        code, vin = Store.get("bmw_portal").con.execute(
+            "SELECT recall_code, vin FROM recall_vins WHERE completed_at IS NULL ORDER BY vin LIMIT 1").fetchone()
+        done = lambda: next(r for r in call("nina-kovac", "bmw_recall_status") if r["recall_code"] == code)["completed"]  # noqa: E731
+        before = done()
+        self.claim(vin, "J-90005", recall_code=code)
+        self.assertEqual(done(), before + 1)
+
+    def test_bmw_never_pays_more_than_its_share(self):
+        ask = {"job_ref": "J-90006", "amount": 1000, "reason": "coolant pump at 38 months", "approval_ref": "AP-00202"}
+        with self.assertRaisesRegex(ToolError, "still under warranty"):
+            call("elena-popescu", "bmw_request_goodwill", {"vin": self.car(True), **ask})
+        r = call("elena-popescu", "bmw_request_goodwill", {"vin": self.car(False), **ask})
+        self.assertEqual((r["status"], r["bmw_share_pct"], r["bmw_amount"]), ("approved", 75, 750))
+        with self.assertRaisesRegex(ToolError, "needs aftersales"):
+            call("priya-nair", "bmw_request_goodwill", {"vin": self.car(False), **ask})
+
+    def test_an_unusable_answer_leaves_the_claim_waiting(self):
+        from agents import bmw
+        with mock.patch.object(bmw, "warranty_decision", lambda *_: {"decision": "sure, why not"}, create=True):
+            self.assertEqual(self.claim(self.car(True, 1), "J-90007")["status"], "submitted")
+
+
+class DaysTest(unittest.TestCase):
+    """Several days in a row: what a night does, and what is left on everyone's desk."""
+
+    @classmethod
+    def setUpClass(cls):
+        at("2026-10-27T17:30:00")
+        fresh()
+
+    @classmethod
+    def tearDownClass(cls):
+        at("2026-10-27T08:30:00")
+
+    def night(self, date):
+        from apps import days
+        from apps.bmw_portal import overnight_feed
+        since = os.environ["VXC_NOW"][:10] + "T07:45:00"
+        out = days.overnight(date, overnight_feed(since, f"{date}T07:45:00"))
+        at(f"{date}T07:45:00")
+        return out
+
+    def test_a_week_carries_open_work_over(self):
+        from apps import days
+        q = lambda s: Store.get("internal").con.execute(s).fetchone()[0]  # noqa: E731
+        call("mark-doyle", "bmw_place_parts_order", {"kind": "stock", "lines": [
+            {"part_no": q("SELECT part_no FROM parts LIMIT 1"), "qty": "2"}]})
+        paid = q("SELECT count(*) FROM invoices WHERE paid_at IS NOT NULL")
+        first = self.night("2026-10-28")
+        self.assertEqual(first["carried_over_bookings"], 6)            # nobody opened a job card on Tuesday
+        self.assertGreater(first["web_leads"], 0)
+        with self.assertRaisesRegex(ValueError, "already"):
+            self.night("2026-10-28")
+        friday, monday = self.night("2026-10-30"), self.night("2026-11-02")
+        self.assertGreater(friday["bmw_notices"], 0)                   # the parts order arrived, a claim was decided
+        self.assertGreater(monday["web_leads"], 2)                     # three nights of web forms
+        self.assertGreater(q("SELECT count(*) FROM invoices WHERE paid_at IS NOT NULL"), paid)
+        self.assertEqual(q("SELECT count(*) FROM bookings WHERE status = 'booked' AND date < DATE '2026-11-02'"), 0)
+        self.assertEqual(q("SELECT count(*) FROM bookings WHERE status = 'booked' AND dayofweek(date) = 0"), 0)
+        self.assertEqual(q("SELECT round(sum(debit) - sum(credit), 2) FROM ledger"), 0)
+        self.assertEqual(q("SELECT count(*) FROM messages WHERE sent_at > TIMESTAMP '2026-11-02 07:45'"), 0)
+        work = days.open_work("2026-11-02")
+        self.assertEqual(set(work), {r[0] for r in Store.get("internal").con.execute("SELECT staff_id FROM staff").fetchall()})
+        self.assertTrue(all(len(items) <= 5 for items in work.values()))
+        self.assertNotRegex(json.dumps(work), r"@|07700")              # no contact details in a prompt
+        self.assertIn("lead", {i["kind"] for i in work["maria-santos"]})
+
+
 class FlowTest(unittest.TestCase):
     """Cross-system flows: portal -> DMS -> workshop -> sale, and BMW parts -> stock -> job card."""
 
@@ -371,6 +489,12 @@ class FlowTest(unittest.TestCase):
             self.assertIn(next(x for x in claims if x["claim_no"] == c["claim_no"])["status"], ("approved", "rejected"))
         finally:
             at("2026-10-27T08:30:00")
+
+    def test_day_report_counts_the_day(self):
+        r = call("victor-hale", "finance_day_report", {"date": "2026-10-26"})
+        self.assertGreater(r["jobs_opened"], 0)
+        self.assertGreater(r["invoiced"], 0)
+        self.assertIn("discount", {a["kind"] for a in r["approvals_pending"]})
 
     def test_portal_car_order_progresses(self):
         o = call("daniel-reed", "bmw_place_car_order", {"model_code": "U11-IX1-E20", "colour": "Alpine White",

@@ -69,7 +69,7 @@ is taken (`Tool.prepare`), so a slow model never blocks the portal.
   activities, vehicles, deals, approvals, order_requests, invoices, bookings, job_cards, job_lines,
   time_entries, parts, parts_movements, parts_requests, ledger, **messages**, **chat_messages**, audit_log.
 - Portal (`apps/schema.py: PORTAL`): dealers, portal_users, models, car_orders, parts_catalog,
-  parts_orders, parts_order_lines, warranty_claims, recalls, recall_vins, bulletins, **tech_cases**,
+  parts_orders, parts_order_lines, warranty_claims, recalls, recall_vins, bulletins, **tech_cases**, warranty_register, goodwill_requests,
   portal_access_log.
 - Seed: `apps/seed.py` (history 2026-01-01 → 2026-10-27 07:45) + `apps/scenario_today.py` (the open
   work each person finds that morning). Snapshots in `data/parquet/`.
@@ -87,6 +87,12 @@ is taken (`Tool.prepare`), so a slow model never blocks the portal.
 | R-008, R-027 | `sim/day.py:EVENTS`, `proxy/firewall_topics.yaml`, `sim/evaluate.py` |
 | R-009 | `sim/export.py --demo`, `demo/data/`, `viz/workday.html` |
 | R-028 | `sim/export.py:timeline` (steps per task), `viz/workday_template.html` (`links`, row stacking in `lanes`, zoom) |
+| R-029 | `viz/build_readme_visuals.py` (`day_svg`, `message_svg`, `booking_svg`) |
+| R-030 | `viz/workday_template.html` (`step`, `showNow`, `setQuery`, `show`) |
+| R-031 | `apps/rules.py` (`limits`, `rules_text`) |
+| R-032 | `apps/common.py:call` |
+| R-033 | `apps/bmw_portal/__init__.py` (`_claim_refusal`, `prepare` steps) |
+| R-034, R-035 | `apps/days.py`, `apps/server.py` (`/sim/…` routes), `apps/finance.py` |
 | R-010–R-012, R-016 | `apps/server.py:make_handler`, `tools_for`, `apps/common.py:profile` |
 | R-017, R-021 | `apps/bmw_portal/__init__.py:bmw_open_tech_case`, `agents/bmw.py` |
 | R-018 | `apps/common.py:call`, `_audit` |

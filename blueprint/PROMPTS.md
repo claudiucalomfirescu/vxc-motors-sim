@@ -18,7 +18,7 @@ and `data/parquet/` if you want byte-identical history.
 You are rebuilding the system described in GOAL.md, SPEC.md and TOOLS.md (attached), whose current
 shape is in ARCHITECTURE.md. Target language/runtime: <LANGUAGE>. Implement every requirement
 R-xxx in SPEC.md and the contracts exactly: K-vxc-tools@1 (HTTP routes, actor rules, audit rows,
-the 74 tools with the parameter names in TOOLS.md), K-vxc-run@1 (run folder layout and
+the 82 tools with the parameter names in TOOLS.md), K-vxc-run@1 (run folder layout and
 runner.jsonl events), and send K-agent-headers@1 on every LLM call. Keep the company data
 (company/personas/*.md) and the day script (sim/day.py EVENTS: times, actors, goals, follow-ups,
 incidents, expect) as data, unchanged. Agents must act only through tool calls their LLM asked for;
@@ -75,7 +75,7 @@ identical data. All emails *.example, all names generated.
 ```
 
 ### P-03 · The applications as tools
-- **Goal:** the 74 tools of TOOLS.md with their business rules, audit and actor model.
+- **Goal:** the 82 tools of TOOLS.md with their business rules, audit and actor model.
 - **Delivers:** R-018, R-019, R-023, R-024
 - **Read first:** SPEC.md §3 K-vxc-tools@1, TOOLS.md, company/README.md "Business rules"
 - **Done when:** `python3 -m unittest tests.test_systems` and `python -m apps.catalogue` leaves TOOLS.md unchanged

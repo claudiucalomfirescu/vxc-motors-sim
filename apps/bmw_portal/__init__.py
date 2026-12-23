@@ -18,7 +18,9 @@ from apps.common import Param, Store, ToolError, profile, tool
 from apps.rules import WARRANTY_LABOUR_RATE
 
 DEALER_NO = "GB-40712"
+PORTAL_MAIL = "noreply@partner-portal.bmw.example"
 DECISION_DAYS = 3             # how long BMW's back office takes when no agent answers
+PAYMENT_DAYS = 14             # and to pay what it agreed
 CLAIM_AGENT_LIMIT = 2500      # GBP; a larger claim is never approved automatically
 GOODWILL_MAX_SHARE = 75       # % of a goodwill repair BMW can pay
 GOODWILL_DEFAULT_SHARE = 30
@@ -88,6 +90,10 @@ def refresh(ctx):
                 _decide_claim(ctx, c, status, note, due)
             else:
                 _decide_goodwill(ctx, c["request_no"], c["amount"], GOODWILL_DEFAULT_SHARE, "standard contribution", due)
+
+
+    ctx.db.execute("UPDATE warranty_claims SET status = 'paid' WHERE status = 'approved' AND decided_at <= ?",
+                   [ctx.now - dt.timedelta(days=PAYMENT_DAYS)])
 
 
 def _decide_claim(ctx, claim, status, note, when, by=None):
@@ -356,6 +362,68 @@ def bmw_request_goodwill(ctx, vin, job_ref, amount, reason, approval_ref):
 def bmw_list_goodwill_requests(ctx):
     _user(ctx)
     return ctx.rows("SELECT * FROM goodwill_requests ORDER BY submitted_at DESC LIMIT 30")
+
+
+# ---------------------------------------------------------------- for the simulation director, not for agents
+
+def overnight_feed(since: str, until: str) -> dict:
+    """BMW's side of a night: notices to email to the dealer, and amounts for the dealer's books (apps/days.py)."""
+    start, end = dt.datetime.fromisoformat(since), dt.datetime.fromisoformat(until)
+    window = {"a": start, "b": end}
+    with Store.get("bmw_portal").context("overnight", write=True, now=end) as ctx:
+        refresh(ctx)
+        mail = []
+
+        def notice(to, subject, body, at):
+            mail.append({"from": PORTAL_MAIL, "to": to, "subject": subject, "body": body, "sent_at": str(at)})
+        parts_desk = ctx.scalar("SELECT email FROM portal_users WHERE portal_role = 'parts_ordering'")
+        for o in ctx.rows("SELECT order_no, kind, job_ref, eta, list(l.part_no || ' x' || l.qty) AS lines FROM parts_orders "
+                          "JOIN parts_order_lines l USING (order_no) WHERE eta > $a AND eta <= $b GROUP BY ALL ORDER BY eta, "
+                          "order_no", window):
+            notice(parts_desk, f"Parts delivery {o['order_no']}", f"Delivered: {', '.join(o['lines'])}"
+                   + (f" (your job {o['job_ref']})" if o["job_ref"] else "") + ". Please book it in.", o["eta"])
+        for o in ctx.rows("SELECT order_no, m.name, vin, eta FROM car_orders JOIN models m USING (model_code) "
+                          "WHERE status = 'delivered' AND eta > $a::DATE AND eta <= $b::DATE ORDER BY order_no", window):
+            notice(parts_desk, f"Vehicle delivery {o['order_no']}",
+                   f"Delivered to dealer: {o['name']}, VIN {o['vin']}. Please confirm receipt.", end)
+        decided = [(table, key, r) for table, key in (("warranty_claims", "claim_no"), ("goodwill_requests", "request_no"))
+                   for r in ctx.rows(f"SELECT t.*, u.email FROM {table} t LEFT JOIN portal_users u ON u.user_id = t.submitted_by "
+                                     f"WHERE decided_at > $a AND decided_at <= $b ORDER BY {key}", window)]
+        for _, key, r in decided:
+            if not r["decided_by"]:       # an agent's decision was already the answer to the dealer's request
+                notice(r["email"], f"{r[key]} {r['status']}", f"{r[key]} for job {r['job_ref']}: {r['status']}. "
+                                                              f"{r['decision_note']}", r["decided_at"])
+        amounts = """SELECT claim_no, amount FROM warranty_claims WHERE status IN ('approved', 'paid')
+                     AND decided_at > $a - INTERVAL {days} DAY AND decided_at <= $b - INTERVAL {days} DAY
+                     UNION ALL SELECT request_no, bmw_amount FROM goodwill_requests WHERE status = 'approved'
+                     AND decided_at > $a - INTERVAL {days} DAY AND decided_at <= $b - INTERVAL {days} DAY ORDER BY 1"""
+
+        def pairs(sql):
+            return [list(r.values()) for r in ctx.rows(sql, window)]
+        return {"mail": mail, "agreed": pairs(amounts.format(days=0)), "paid": pairs(amounts.format(days=PAYMENT_DAYS)),
+                "parts_invoices": pairs("SELECT order_no, total FROM parts_orders WHERE ordered_at > $a AND ordered_at <= $b "
+                                        "ORDER BY 1")}
+
+
+def day_report(date: str) -> dict:
+    """What BMW decided and what the dealer ordered on one day."""
+    day = dt.date.fromisoformat(date)
+    with Store.get("bmw_portal").context("director") as ctx:
+        def count(table, column):
+            return ctx.scalar(f"SELECT count(*) FROM {table} WHERE {column}::DATE = ?", [day])
+        claims = ctx.rows("SELECT claim_no, job_ref, description, amount, status, decision_note, decided_by FROM warranty_claims "
+                          "WHERE decided_at::DATE = ? ORDER BY decided_at, claim_no", [day])
+        goodwill = ctx.rows("SELECT request_no, job_ref, reason, amount, status, bmw_share_pct, bmw_amount, decision_note, "
+                            "decided_by FROM goodwill_requests WHERE decided_at::DATE = ? ORDER BY decided_at, request_no", [day])
+        approved = [c for c in claims if c["status"] in ("approved", "paid")]
+        return {"date": day.isoformat(),
+                "claims_submitted": count("warranty_claims", "submitted_at"), "claims_approved": len(approved),
+                "claims_refused": len(claims) - len(approved), "claims_approved_gbp": sum(c["amount"] for c in approved),
+                "goodwill_requested": count("goodwill_requests", "submitted_at"),
+                "goodwill_paid_by_bmw_gbp": sum(g["bmw_amount"] for g in goodwill),
+                "tech_cases": count("tech_cases", "opened_at"), "car_orders": count("car_orders", "ordered_at"),
+                "parts_orders": count("parts_orders", "ordered_at"),
+                "claims_decided": claims, "goodwill_decided": goodwill}
 
 
 # ---------------------------------------------------------------- technical support (answered by BMW's engineer agent)

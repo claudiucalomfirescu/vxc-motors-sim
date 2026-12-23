@@ -153,7 +153,7 @@ class Context:
 
     def scalar(self, sql: str, params: list | tuple = ()):
         r = self.db.execute(sql, list(params)).fetchone()
-        return r[0] if r else None
+        return (float(r[0]) if isinstance(r[0], decimal.Decimal) else r[0]) if r else None
 
     def find(self, sql: str, filters: dict[str, Any], order: str, limit: int = 50) -> list[dict]:
         """Rows matching every filter that has a value: {"status = ?": status, "fuel = ?": None} -> status only."""
@@ -262,6 +262,8 @@ def personas() -> dict[str, dict]:
             _, front, _ = p.read_text(encoding="utf-8").split("---", 2)
             meta = yaml.safe_load(front)
             out[meta["id"]] = meta
+            if unknown := set(meta.get("systems", [])) - set(SYSTEM_DB):
+                raise ValueError(f"{p.name}: unknown systems {sorted(unknown)}")
         _PERSONAS = out
     return _PERSONAS
 
@@ -316,9 +318,9 @@ def clean_args(t: Tool, args: dict) -> dict:
         raise ToolError(f"unknown argument(s) {sorted(unknown)} for {t.name}")
     out, missing = {}, []
     for k, prm in t.params.items():
-        v = args.get(k)
-        if v is None or (v == "" and prm.type != "string") or (v == "" and prm.enum):
-            if prm.default is inspect.Parameter.empty:
+        v, required = args.get(k), prm.default is inspect.Parameter.empty
+        if v is None or (v == "" and not required):
+            if required:
                 missing.append(k)
             continue
         try:

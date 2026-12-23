@@ -215,14 +215,13 @@ def workshop_invoice_job(ctx, job_no):
     j = ctx.get("job_cards", job_no)
     if j["status"] != "complete":
         raise ToolError(f"{job_no} is {j['status']}, not complete")
-    work = float(ctx.scalar("SELECT coalesce(sum(qty * unit_price), 0) FROM job_lines WHERE job_no = ? AND authorised",
-                            [job_no]))
+    work = ctx.scalar("SELECT coalesce(sum(qty * unit_price), 0) FROM job_lines WHERE job_no = ? AND authorised", [job_no])
     ctx.update("job_cards", job_no, status="invoiced")
     if j["warranty"]:
         return {"job_no": job_no, "invoice_no": None, "message": f"warranty job: submit a claim to BMW for {work:.2f} GBP "
                                                                  "(needs the aftersales manager's approval)"}
-    goodwill = min(work, float(ctx.scalar("SELECT coalesce(sum(amount), 0) FROM approvals WHERE kind = 'goodwill' "
-                                          "AND ref_id = ? AND status = 'approved'", [job_no])))
+    goodwill = min(work, ctx.scalar("SELECT coalesce(sum(amount), 0) FROM approvals WHERE kind = 'goodwill' "
+                                    "AND ref_id = ? AND status = 'approved'", [job_no]))
     net = round(work - goodwill, 2)
     inv = raise_invoice(ctx, "service", job_no, j["customer_id"], net)
     return {"job_no": job_no, "invoice_no": inv, "goodwill": goodwill, "net": net, "total": round(net * (1 + rules.VAT), 2)}

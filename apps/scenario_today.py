@@ -19,9 +19,7 @@ loose ends in every role's queue, so a multi-agent run started "this morning" ha
 import datetime as dt
 
 from apps import catalog, rules
-from apps.bmw_portal import DEALER_NO, car_order_timeline, vin_for
-
-PORTAL_MAIL = "noreply@partner-portal.bmw.example"
+from apps.bmw_portal import PORTAL_MAIL, vin_for
 
 
 def build(s):

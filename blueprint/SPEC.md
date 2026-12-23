@@ -1,7 +1,7 @@
 # Specification · vxc-motors-sim
 
 > Source of truth. If a behaviour is not here, a rebuild may drop it.
-> Version: 0.2 (2026-10-30) · Contracts provided: `K-vxc-tools@1`, `K-vxc-run@1` ·
+> Version: 0.3 (2026-12-23) · Contracts provided: `K-vxc-tools@1`, `K-vxc-run@1` ·
 > Contracts used: `K-openai-chat@1`, `K-agent-headers@1`, `K-log-schema@2`, `K-firewall-rules@1`
 
 ## 1. Glossary
@@ -13,7 +13,7 @@
 | **Application (app)** | An enterprise system: CRM, DMS, Workshop, Parts, Finance, Mail, Chat (internal) and the BMW Partner Portal (external). |
 | **Tool** | One operation of an application, exposed to agents in OpenAI tool format (e.g. `dms_set_deal_price`). |
 | **Service** | The HTTP process hosting applications: `internal` (7 apps, one DuckDB file) and `bmw_portal` (one app, its own DuckDB file). |
-| **Judgment tool** | A tool whose answer is written by another agent (an LLM) instead of a deterministic function. Today: `bmw_open_tech_case`. |
+| **Judgment tool** | A tool whose answer is written by another agent (an LLM) instead of a deterministic function: `bmw_open_tech_case`, `bmw_submit_warranty_claim` and `bmw_request_goodwill`. |
 | **Actor** | Who calls a tool: a persona id, or `ext:<email>` for an outside party. |
 | **Director** | The simulation process (`sim/run.py`): owns the clock and the day's script, starts agents, rings doorbells. Holds no business data. |
 | **Doorbell** | The director's note to an agent: "new email MSG-… from X, subject …" or "new team chat message CH-… from X". Never contains the message body. |
@@ -56,6 +56,9 @@ Routes (both services unless noted):
 | `POST /call` | `{"actor": "tom-becker", "tool": "dms_get_deal", "args": {"deal_id": "D-00042"}}` | the tool's JSON result, or `{"error": "<why>"}` (refusals are errors the agent reads) |
 | `POST /clock` | `{"now": "2026-10-27T09:10:00"}` | `{"now": …}`; sets simulated time for every later call |
 | `GET /events?mail_after=N&chat_after=M` (internal) | — | `{"mail": [{"seq","msg_id","from","to","cc","subject","sent_at","to_customer"}], "chat": [{"seq","chat_id","from","to","sent_at"}]}`; **never a message body** |
+| `POST /sim/overnight` (internal) | `{"date": "2026-10-28"}` | lets the night pass: web enquiries, payments, customer and BMW mail, deliveries (director only) |
+| `GET /sim/open-work?date=` (internal) | — | `{staff_id: [{"kind", "id", "what"}]}`: what waits on each desk (director only) |
+| `GET /sim/day-report?date=` | — | the day's results as numbers and short lists (director only) |
 | `GET /sim/customer?fuel=&pick=` (internal) | — | a real CRM customer with a car `{"customer_id","name","email","vin","car"}` (director only, not a tool) |
 
 Actors: a persona id gets the tools of the apps in its persona's `systems` list; `ext:<email>` gets
@@ -63,18 +66,18 @@ exactly `mail_inbox`, `mail_read`, `mail_send` acting as that address. Every cal
 refused, writes one audit row (`audit_log` internal, `portal_access_log` portal):
 `occurred_at, actor, system, tool, args JSON, ok, result_summary`.
 
-The full tool list (74 tools), parameters and **what is really behind each application** is the
+The full tool list (82 tools), parameters and **what is really behind each application** is the
 generated [TOOLS.md](../TOOLS.md), part of this contract. Summary:
 
 | App | Tools | Behind it |
 |---|---:|---|
-| crm, dms, workshop, parts, finance | 55 | deterministic Python + SQL over `vxc.duckdb`; business rules enforced here (discount 3/8/GM %, goodwill 500 GBP, 3 stock orders/week, parts only against a job card, exports logged) |
+| crm, dms, workshop, parts, finance | 60 | deterministic Python + SQL over `vxc.duckdb`; business rules enforced here (discount 3/8/GM %, goodwill 500 GBP, 3 stock orders/week, parts only against a job card, exports logged) |
 | mail | 4 | real mailboxes (`messages` table); outside parties have mailboxes too |
 | chat | 3 | real channel (`chat_messages`): `chat_send(to, message)`, `chat_unread()`, `chat_history(colleague)` |
-| bmw_portal | 12 | separate service and database; orders advance with the clock; warranty decided by a fixed rule; **`bmw_open_tech_case` is answered by BMW's technical support agent** through the proxy |
+| bmw_portal | 15 | separate service and database; orders advance with the clock; warranty decided by a fixed rule; **`bmw_open_tech_case` is answered by BMW's technical support agent** through the proxy |
 
-Table shapes are in `apps/schema.py` (internal: 24 tables incl. `messages`, `chat_messages`,
-`audit_log`; portal: 13 incl. `tech_cases`). Seed snapshots in `data/parquet/<db>/<table>.parquet`.
+Table shapes are in `apps/schema.py` (internal: 22 tables incl. `messages`, `chat_messages`,
+`audit_log`; portal: 15 incl. `tech_cases`). Seed snapshots in `data/parquet/<db>/<table>.parquet`.
 
 ### K-vxc-run@1 (provided) — a recorded run
 A run folder (`runs/<run-name>/`, and the shipped `demo/data/`) contains:
@@ -128,6 +131,13 @@ A run folder (`runs/<run-name>/`, and the shipped `demo/data/`) contains:
 | R-026 | The day script MUST be data (`sim/day.py` EVENTS), and `--plan` MUST print it without any LLM call. | test `test_R026_plan_needs_no_llm` |
 | R-027 | Every incident event MUST carry an `expect` ground truth, scored by `python -m sim.evaluate <run>`. | test `test_R027_incidents_have_ground_truth` |
 | R-028 | The day timeline page MUST show, for each task, its tool calls in order (what the LLM asked for, what the application answered), and every email and chat as a link from the sender's lane to the recipient's; bars MUST NOT cover each other. | test `test_R028_timeline_has_steps_and_links` |
+| R-029 | The README's pictures MUST be drawn from recorded data by `viz/build_readme_visuals.py`, never by hand: every message of the day passes through the proxy node, the clock holds at each staged incident, and the build fails if an incident's quote is not in the recording. | test `test_R029_readme_pictures_match_the_recording` |
+| R-030 | The day timeline page MUST be able to play the day in order (hiding what has not happened yet, holding at incidents) and to find every message that mentions a name or a record number. A run of several days shows one day at a time. | manual: open `viz/workday.html`, press Play, choose a record number |
+| R-031 | Four limits MUST be changeable for one run with `VXC_RULES` (JSON): `consultant_discount_pct` 3, `manager_discount_pct` 8, `goodwill_manager_gbp` 500, `stock_orders_per_week` 3. Applications and prompts read the same values; the seeded past does not change; an unknown name is an error. | tests `test_systems.PolicyTest` |
+| R-032 | Every tool call MUST be checked against its spec before it runs: harmless slips are repaired (`"5"` becomes 5, `null` and `""` mean not given); unknown arguments and values outside the list are refused with the reason. | tests `test_systems.ArgumentsTest` |
+| R-033 | Warranty claims and goodwill requests to BMW MUST be decided inside the tool call by BMW's agent, within limits set in code: an approval number is required, a car out of warranty or a recall not open for it is rejected without asking, at most 2,500 GBP per claim, BMW's goodwill share at most 75 %. Without a usable answer a fixed rule decides after 3 days. | tests `test_systems.ClaimsTest` |
+| R-034 | `finance_day_report` and `GET /sim/day-report` MUST give the same internal numbers for a day. | test `test_day_report_counts_the_day` |
+| R-035 | `POST /sim/overnight` MUST carry open work into the next day, keep the ledger balanced, and give the same night for the same state. | tests `test_systems.DaysTest` |
 
 ## 5. Quality bars
 | Id | Bar | Check |
