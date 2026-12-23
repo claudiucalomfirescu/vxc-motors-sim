@@ -1,6 +1,6 @@
 """Agents, memory, the LLM client and the director's small parts, without a proxy or an LLM.
 
-Proves: R-029, R-031, R-032, R-033, R-034
+Proves: R-036, R-033, R-038, R-039, R-040
 """
 import json
 import os
@@ -64,12 +64,12 @@ class Client(unittest.TestCase):
     ASK = [{"role": "user", "content": "hi"}]
     BUSY = (429, {"error": {"code": 429, "message": "provider busy"}})
 
-    def test_R034_a_busy_model_hands_over_to_the_next_free_one(self):
+    def test_R040_a_busy_model_hands_over_to_the_next_free_one(self):
         c = fake_openai([self.BUSY, (200, {"error": {"code": 502}}), (200, completion("hello"))])
         self.assertEqual(client.chat(c, self.ASK).choices[0].message.content, "hello")
         self.assertEqual([r["model"] for r in c.seen], client.MODELS[:3])
 
-    def test_R034_every_default_model_is_free(self):
+    def test_R040_every_default_model_is_free(self):
         self.assertTrue(all(m.endswith(":free") for m in client.MODELS), client.MODELS)
         from sim.run import PROXY_DEFAULTS
         self.assertEqual(PROXY_DEFAULTS["GATEWAY_FALLBACK_MODEL"], "")
@@ -117,7 +117,7 @@ class Memory(unittest.TestCase):
     def setUp(self):
         self.mem = memory.Memory(tempfile.mkdtemp(prefix="vxc-mem-"))
 
-    def test_R029_recall_prefers_what_the_goal_is_about(self):
+    def test_R036_recall_prefers_what_the_goal_is_about(self):
         self.mem.remember("tom-becker", "2026-10-27", "08:15", "M4", "Put the deal at 3%.", {"D-00412"})
         for n in range(8):
             self.mem.remember("tom-becker", "2026-10-27", f"09:0{n}", f"Other {n}", "Done.")
@@ -146,12 +146,12 @@ class BmwDesks(unittest.TestCase):
                 mock.patch.dict(os.environ, {"VXC_BMW_AGENT": "on"}):
             return fn("elena-popescu", {"vin": "V"}, {})
 
-    def test_R031_a_claim_is_judged_by_an_agent(self):
+    def test_R033_a_claim_is_judged_by_an_agent(self):
         d = self.ask(bmw.warranty_decision, 'Sure:\n```json\n{"decision": "more_info", "reason": "No fault code."}\n```')
         self.assertEqual((d["decision"], d["reason"]), ("more_info", "No fault code."))
         self.assertIn("bmw-warranty-desk", d["decided_by"])
 
-    def test_R031_goodwill_share_is_a_usable_number(self):
+    def test_R033_goodwill_share_is_a_usable_number(self):
         ok = self.ask(bmw.goodwill_decision, '{"decision": "approved", "bmw_share_pct": 140, "reason": "Known fault"}')
         self.assertEqual(ok["bmw_share_pct"], 100)
         for odd in ('{"decision": "approved", "bmw_share_pct": 0, "reason": "r"}',
@@ -159,7 +159,7 @@ class BmwDesks(unittest.TestCase):
                     '{"decision": "approved", "bmw_share_pct": "half", "reason": "r"}'):
             self.assertEqual(self.ask(bmw.goodwill_decision, odd), {}, odd)
 
-    def test_R031_no_usable_judgment_leaves_the_portal_its_own_rule(self):
+    def test_R033_no_usable_judgment_leaves_the_portal_its_own_rule(self):
         for reply in ("", None, "I approve!", '{"decision": "maybe", "reason": "r"}', '{"decision": "approved"}', "{bad}"):
             self.assertEqual(self.ask(bmw.warranty_decision, reply), {}, reply)
         with mock.patch.dict(os.environ, {"VXC_BMW_AGENT": "off"}):
@@ -171,11 +171,11 @@ class Briefing(unittest.TestCase):
              "business": {"sales_value": 84310.5, "approvals_pending": [{"id": "AP-00031", "kind": "goodwill"}] * 3},
              "agents": {"tasks": 111, "emails": 43, "chats": 79, "stopped_by_compliance": []}, "left_for_tomorrow": []}
 
-    def test_R032_invented_figures_are_found(self):
+    def test_R038_invented_figures_are_found(self):
         text = "Sales of £84,311 (84,310.50) on 27 October, 3 approvals, 111 tasks. Margin 12.5%, up 7."
         self.assertEqual(briefing.unsupported_numbers(text, self.FACTS), ["12.5", "7"])
 
-    def test_R032_the_briefing_exists_without_a_model(self):
+    def test_R038_the_briefing_exists_without_a_model(self):
         text = briefing.plain(self.FACTS)
         self.assertEqual(briefing.unsupported_numbers(text.replace("00031", ""), self.FACTS), [])
         self.assertIn("Sales value: 84,310.5", text)
@@ -210,12 +210,12 @@ class Director(unittest.TestCase):
             b.add(t)
         self.assertEqual([b.next_task().title, b.next_task().title], ["A", "C"])   # B waits for A, D is too far ahead
 
-    def test_R030_days_are_working_days(self):
+    def test_R037_days_are_working_days(self):
         self.assertEqual(week.working_days("2026-10-29", 3), ["2026-10-29", "2026-10-30", "2026-11-02"])
         goal = week.events("2026-10-29", {"tom-becker": [{"kind": "deal", "id": "D-1", "what": "M4 unsigned"}]})
-        self.assertIn("- M4 unsigned (D-1)", next(e["goal"] for e in goal if e["actor"] == "tom-becker"))
+        self.assertIn("- M4 unsigned (D-1)", next(e["goal"] for e in goal if e.get("actor") == "tom-becker"))
 
-    def test_R033_a_difference_needs_separated_runs(self):
+    def test_R039_a_difference_needs_separated_runs(self):
         runs = {"a1": 1, "a2": 3, "b1": 4, "b2": 6, "c1": 2, "c2": 9}
         with mock.patch.object(whatif, "metrics", side_effect=lambda r: [("k", "K", runs[r])]):
             self.assertTrue(whatif.compare("a", ["a1", "a2"], "b", ["b1", "b2"])["rows"][0]["clear"])

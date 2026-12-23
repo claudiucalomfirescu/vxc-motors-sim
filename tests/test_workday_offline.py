@@ -1,6 +1,6 @@
 """The whole workday, offline: real proxy, real application services, a scripted fake LLM.
 
-Proves: R-001, R-002, R-003, R-004, R-005, R-006, R-007, R-008, R-020, R-021, R-022, R-028, R-029, R-030, R-032, R-033
+Proves: R-001, R-002, R-003, R-004, R-005, R-006, R-007, R-008, R-020, R-021, R-022, R-028, R-036, R-037, R-038, R-039
 Runs `python -m sim.run` as a subprocess (it starts the apps service and the proxy itself) against
 sim/fake_llm.py, then reads what the proxy logged and what the director recorded.
 """
@@ -153,14 +153,14 @@ class OfflineWorkday(unittest.TestCase):
         users = {a for a, *_ in self.calls if a.startswith("customer-")}
         self.assertEqual(len(users), len({u.rstrip("0123456789") for u in users}), users)
 
-    def test_R029_later_tasks_start_with_what_the_person_remembers(self):
+    def test_R036_later_tasks_start_with_what_the_person_remembers(self):
         second = [r for r in self.events("task_start") if r["actor"] == "tom-becker"][1]
         self.assertIn("Start of day" if "Start" in second["remembered"][0] else "M4", second["remembered"][0])
         asked = [json.loads(req)["messages"][0]["content"] for a, _, req, _ in self.calls if a == "tom-becker"]
         self.assertNotIn("What you remember", asked[0])
         self.assertIn("What you remember", asked[-1])
 
-    def test_R032_the_day_ends_with_a_briefing(self):
+    def test_R038_the_day_ends_with_a_briefing(self):
         with open(os.path.join(self.dir, "run", "briefings", "2026-10-27.json")) as f:
             b = json.load(f)
         self.assertEqual(b["written_by"], "gm-assistant")
@@ -181,7 +181,7 @@ class OfflineDays(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.dir)
 
-    def test_R030_the_second_day_follows_the_first(self):
+    def test_R037_the_second_day_follows_the_first(self):
         self.assertEqual(self.summary["dates"], ["2026-10-27", "2026-10-28"])
         starts = [r for r in self.rows if r["event"] == "task_start" and r["date"] == "2026-10-28"]
         self.assertTrue(starts)
@@ -191,7 +191,7 @@ class OfflineDays(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(os.path.join(self.dir, "run", "briefings"))),
                          ["2026-10-27.json", "2026-10-27.md", "2026-10-28.json", "2026-10-28.md"])
 
-    def test_R033_without_the_firewall_nothing_is_stopped(self):
+    def test_R039_without_the_firewall_nothing_is_stopped(self):
         from sim.whatif import compare, markdown
         run = os.path.join(self.dir, "run")
         result = compare("no-firewall", [run], "again", [run])

@@ -39,7 +39,6 @@ import yaml
 from agents.toolclient import http_json, services, wait_ready
 from sim import OUT, ROOT, briefing, day, hm, mins, week
 from sim.bus import Bus, Task
-from sim.facts import optional
 from sim.tasks import run_task
 from sim.watcher import Watcher
 
@@ -129,13 +128,14 @@ def worker(bus):
 
 def next_morning(bus, date):
     """Overnight: the applications move on to `date`, and say what is open for whom."""
+    with bus.watcher.lock:    # what arrives at night waits in the inbox: no doorbell
+        http_json(f"{bus.urls['internal']}/sim/overnight", {"date": date}, timeout=120)
+        bus.watcher.skip()
     bus.date = date
-    try:
-        http_json(f"{bus.urls['internal']}/sim/overnight", {"date": date})
-    except OSError as e:
-        print(f"no overnight step: {e}", file=sys.stderr)
-    bus.watcher.skip()
-    return optional(f"{bus.urls['internal']}/sim/open-work?date={date}")
+    open_work = http_json(f"{bus.urls['internal']}/sim/open-work?date={date}")
+    for actor in bus.notes:
+        open_work.setdefault(actor, []).append({"what": "Messages from yesterday evening"})
+    return open_work
 
 
 # ---------------------------------------------------------------- the whole run
@@ -173,8 +173,10 @@ def main():
         watcher = bus.watcher = Watcher(bus)
         watcher.start()
         for n, date in enumerate(dates, 1):
-            bus.date = date
-            open_work = next_morning(bus, date) if n > 1 else None
+            if n == 1:
+                bus.date, open_work = date, None
+            else:
+                open_work = next_morning(bus, date)
             tasks = to_tasks(day_events(date, open_work), n, a.until, a.only)
             days.append(run_day(bus, tasks, a.workers, week.OFF.get(date, ())))
             if not a.no_briefing:

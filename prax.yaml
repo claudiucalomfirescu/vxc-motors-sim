@@ -8,10 +8,10 @@ components:
   - {id: C-01, name: company (personas, rules), path: company/}
   - {id: C-02, name: applications as tools (CRM, DMS, workshop, parts, finance, mail, chat, BMW portal), path: apps/}
   - {id: C-03, name: application services (HTTP), path: apps/server.py}
-  - {id: C-04, name: staff agents, path: agents/staff.py}
-  - {id: C-05, name: outside agents (customers, BMW), path: agents/external.py}
-  - {id: C-06, name: BMW technical support agent (judgment tool), path: agents/bmw.py}
-  - {id: C-07, name: director (clock, day script, doorbells), path: sim/}
+  - {id: C-04, name: staff agents, path: agents/agent.py}
+  - {id: C-05, name: outside agents (customers, BMW), path: agents/agent.py}
+  - {id: C-06, name: BMW agents behind the portal (tech support, warranty, goodwill), path: agents/bmw.py}
+  - {id: C-07, name: director (clock, days, doorbells, briefing, what-if runs), path: sim/}
   - {id: C-08, name: proxy (vendored llm-proxy-firewall), path: proxy/}
   - {id: C-09, name: LLM layer, path: llm/}
 contracts:

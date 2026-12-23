@@ -6,7 +6,7 @@
 
 Each side is a complete `python -m sim.run --policy <name>` from the same seeded morning, one after the
 other, in logs/whatif/<policy>-<n>/. Policies are in sim/policies.yaml. The result goes to
-runs/whatif-<a>-vs-<b>/comparison.json and comparison.md.
+runs/whatif-<a>-vs-<b>/: whatif.html to look at, comparison.json and comparison.md.
 
 Agents do not act the same way twice, even under the same policy. One run per side is an illustration;
 use --repeat to see how much a number moves by itself before reading anything into a difference.
@@ -20,6 +20,7 @@ import sys
 
 from sim import ROOT
 from sim.facts import read_log
+from viz.build_whatif import page
 
 # (key, label, how days add up: "sum" over the days, or "last" for a state at the end of the run)
 BUSINESS = [("deals_signed", "Deals signed", "sum"), ("sales_value", "Sales value (GBP)", "sum"),
@@ -129,8 +130,9 @@ def main():
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "comparison.json"), "w") as f:
         json.dump(result, f, indent=2)
-    with open(os.path.join(out, "comparison.md"), "w") as f:
-        f.write(markdown(result))
+    for name, text in (("comparison.md", markdown(result)), ("whatif.html", page(result))):
+        with open(os.path.join(out, name), "w") as f:
+            f.write(text)
     print(markdown(result))
     print(f"written to {out}")
 

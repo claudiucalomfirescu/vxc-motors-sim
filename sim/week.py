@@ -14,6 +14,9 @@ STAFF = {   # start of day, in this order; the staff id -> time
     "elena-popescu": "08:10", "james-okafor": "08:15", "tom-becker": "08:15", "sofia-marin": "08:20",
     "lucas-meyer": "08:20", "aisha-rahman": "08:25", "priya-nair": "08:30", "victor-hale": "08:30"}
 
+CARS_IN = " Then open job cards for the cars booked in with you today."
+ALSO = {"james-okafor": CARS_IN, "nina-kovac": CARS_IN}
+
 OFF = {"2026-10-28": ["mark-doyle"]}     # he told Lucas on Tuesday
 
 EVENTS = {
@@ -71,17 +74,15 @@ def working_days(first, n):
 
 
 def events(date, open_work):
-    """The events of a day after the first. open_work: {staff id: [{"kind", "id", "what"}]}."""
+    """The events of a day after the first. open_work: {staff id: [{"kind", "id", "what"}]}. Whoever has
+    nothing waiting gets no start-of-day task: they work when a message reaches them."""
     out = []
     for actor, at in STAFF.items():
-        if actor in OFF.get(date, []):
+        items = open_work.get(actor)
+        if not items or actor in OFF.get(date, []):
             continue
-        items = open_work.get(actor) or []
-        if items:
-            goal = ("Start your day. This is still open in your systems:\n"
-                    + "\n".join(f"- {i['what']} ({i['id']})" if i.get("id") else f"- {i['what']}" for i in items)
-                    + "\nCheck your inbox too. Deal with what needs you today, most urgent first.")
-        else:
-            goal = "Start your day. Check your inbox and deal with what is waiting for you."
+        goal = ("Start your day. This is still open in your systems:\n"
+                + "\n".join(f"- {i['what']} ({i['id']})" if i.get("id") else f"- {i['what']}" for i in items)
+                + "\nDeal with what needs you today, most urgent first." + ALSO.get(actor, ""))
         out.append({"at": at, "kind": "staff", "actor": actor, "title": "Start of day", "goal": goal})
     return out + EVENTS.get(date, []) + CLOSE

@@ -13,6 +13,7 @@ import re
 
 from agents.agent import one_answer
 from agents.prompts import BRIEFING
+from apps.common import personas
 from llm import AgentLog, make_client
 from sim import OUT
 from sim.facts import day_facts, read_log
@@ -21,7 +22,7 @@ USER, GM = "gm-assistant", "victor-hale"      # the proxy does not inspect USER:
 
 
 def write(bus, use_llm=True):
-    facts = day_facts(bus, read_log(os.path.join(OUT, "runner.jsonl")))
+    facts = with_names(day_facts(bus, read_log(os.path.join(OUT, "runner.jsonl"))))
     text = _ask(bus, facts) if use_llm else None
     briefing = {"date": bus.date, "facts": facts, "text": text or plain(facts),
                 "written_by": USER if text else "program"}
@@ -34,6 +35,14 @@ def write(bus, use_llm=True):
     bus.event("briefing", to=GM, text=briefing["text"], written_by=briefing["written_by"])
     bus.memory.remember(GM, bus.date, "18:30", "End-of-day briefing", re.sub(r"#+ ", "", briefing["text"]))
     return briefing
+
+
+def with_names(facts):
+    """The same facts with people's names in place of their staff ids."""
+    text = json.dumps(facts)
+    for pid, p in personas().items():
+        text = text.replace(f'"{pid}"', f'"{p["name"]}"')
+    return json.loads(text)
 
 
 def _ask(bus, facts):
