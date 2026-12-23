@@ -2,7 +2,7 @@
 
 The four limits a company would argue about can be changed for one run, to compare policies:
 
-    VXC_RULES='{"consultant_discount_pct": 0, "manager_discount_pct": 5}' python -m sim.run
+    python -m sim.run --policy strict        # policies are in sim/policies.yaml; sim.run sets VXC_RULES from them
 
 The applications enforce the limits and rules_text() puts the same numbers in the agents' prompts.
 """

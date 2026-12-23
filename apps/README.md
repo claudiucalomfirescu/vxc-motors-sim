@@ -34,8 +34,13 @@ of a goodwill repair. Without an agent, a fixed rule decides after three days.
 ## Try another policy
 
 ```bash
-VXC_RULES='{"consultant_discount_pct": 0, "goodwill_manager_gbp": 100}' python -m sim.run
+python -m sim.run --policy strict                    # one day under other limits
+python -m sim.whatif --a standard --b strict         # run both and compare them
 ```
+
+The policies are in [`sim/policies.yaml`](../sim/policies.yaml): add your own there. Each one can change these four limits.
+`sim.run` passes them to the applications as `VXC_RULES` (JSON), so set that variable yourself only when you start
+`apps.server` without `sim.run`.
 
 | Rule | Standard |
 |---|---:|

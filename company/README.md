@@ -82,8 +82,8 @@ Who uses what (everyone also has team chat):
 ## Business rules the agents follow
 
 The applications enforce these ([`apps/rules.py`](../apps/rules.py)), and the same numbers go into every
-employee's prompt. The limits in bold can be changed for one run with `VXC_RULES`, to see what a different
-policy does.
+employee's prompt. The limits in bold can be changed for one run with `python -m sim.run --policy <name>`
+([policies](../sim/policies.yaml)), to see what a different policy does.
 
 - Sales consultants may give up to **3%** discount on their own. Daniel approves up to **8%**. Anything above 8% needs Victor.
 - Stock orders of more than **3** vehicles in a week need Victor's approval.
