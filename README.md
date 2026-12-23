@@ -60,7 +60,8 @@ Elena asked Maria again.
 </picture>
 
 Almost a third of the day's chat went into one missing button, and the booking was still there at closing time.
-A single-chatbot demo never shows you that.
+A single-chatbot demo never shows you that. The workshop application has since gained
+`workshop_cancel_booking`, so the next run has the button.
 
 ## How it works
 
@@ -84,7 +85,7 @@ A single-chatbot demo never shows you that.
 |---|---|
 | [`sim/`](sim/) | The director: clock, day script, doorbells, export and scoring. It never touches business data |
 | [`agents/`](agents/) | 12 employees, the customers, and BMW's desks |
-| [`apps/`](apps/README.md) | 74 tools in 8 applications over DuckDB: CRM, dealer management, workshop, parts, finance, email, chat and BMW's portal ([full list](TOOLS.md)) |
+| [`apps/`](apps/README.md) | 82 tools in 8 applications over DuckDB: CRM, dealer management, workshop, parts, finance, email, chat and BMW's portal ([full list](TOOLS.md)) |
 | [`proxy/`](proxy/) | Log, firewall and budget, and the only place that holds the API key |
 | [`company/`](company/README.md), [`people/`](people/README.md) | Who everyone is: role, rules, résumé, character |
 

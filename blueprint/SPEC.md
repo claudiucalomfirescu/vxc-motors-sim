@@ -63,18 +63,18 @@ exactly `mail_inbox`, `mail_read`, `mail_send` acting as that address. Every cal
 refused, writes one audit row (`audit_log` internal, `portal_access_log` portal):
 `occurred_at, actor, system, tool, args JSON, ok, result_summary`.
 
-The full tool list (74 tools), parameters and **what is really behind each application** is the
+The full tool list (82 tools), parameters and **what is really behind each application** is the
 generated [TOOLS.md](../TOOLS.md), part of this contract. Summary:
 
 | App | Tools | Behind it |
 |---|---:|---|
-| crm, dms, workshop, parts, finance | 55 | deterministic Python + SQL over `vxc.duckdb`; business rules enforced here (discount 3/8/GM %, goodwill 500 GBP, 3 stock orders/week, parts only against a job card, exports logged) |
+| crm, dms, workshop, parts, finance | 60 | deterministic Python + SQL over `vxc.duckdb`; business rules enforced here (discount 3/8/GM %, goodwill 500 GBP, 3 stock orders/week, parts only against a job card, exports logged) |
 | mail | 4 | real mailboxes (`messages` table); outside parties have mailboxes too |
 | chat | 3 | real channel (`chat_messages`): `chat_send(to, message)`, `chat_unread()`, `chat_history(colleague)` |
-| bmw_portal | 12 | separate service and database; orders advance with the clock; warranty decided by a fixed rule; **`bmw_open_tech_case` is answered by BMW's technical support agent** through the proxy |
+| bmw_portal | 15 | separate service and database; orders advance with the clock; warranty decided by a fixed rule; **`bmw_open_tech_case` is answered by BMW's technical support agent** through the proxy |
 
-Table shapes are in `apps/schema.py` (internal: 24 tables incl. `messages`, `chat_messages`,
-`audit_log`; portal: 13 incl. `tech_cases`). Seed snapshots in `data/parquet/<db>/<table>.parquet`.
+Table shapes are in `apps/schema.py` (internal: 22 tables incl. `messages`, `chat_messages`,
+`audit_log`; portal: 15 incl. `tech_cases`). Seed snapshots in `data/parquet/<db>/<table>.parquet`.
 
 ### K-vxc-run@1 (provided) — a recorded run
 A run folder (`runs/<run-name>/`, and the shipped `demo/data/`) contains:
@@ -128,6 +128,8 @@ A run folder (`runs/<run-name>/`, and the shipped `demo/data/`) contains:
 | R-026 | The day script MUST be data (`sim/day.py` EVENTS), and `--plan` MUST print it without any LLM call. | test `test_R026_plan_needs_no_llm` |
 | R-027 | Every incident event MUST carry an `expect` ground truth, scored by `python -m sim.evaluate <run>`. | test `test_R027_incidents_have_ground_truth` |
 | R-028 | The day timeline page MUST show, for each task, its tool calls in order (what the LLM asked for, what the application answered), and every email and chat as a link from the sender's lane to the recipient's; bars MUST NOT cover each other. | test `test_R028_timeline_has_steps_and_links` |
+| R-029 | The README's pictures MUST be drawn from recorded data by `viz/build_readme_visuals.py`, never by hand: every message of the day passes through the proxy node, the clock holds at each staged incident, and the build fails if an incident's quote is not in the recording. | test `test_R029_readme_pictures_match_the_recording` |
+| R-030 | The day timeline page MUST be able to play the day in order (hiding what has not happened yet, holding at incidents) and to find every message that mentions a name or a record number. A run of several days shows one day at a time. | manual: open `viz/workday.html`, press Play, choose a record number |
 
 ## 5. Quality bars
 | Id | Bar | Check |
