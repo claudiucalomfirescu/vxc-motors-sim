@@ -215,6 +215,14 @@ class Director(unittest.TestCase):
         goal = week.events("2026-10-29", {"tom-becker": [{"kind": "deal", "id": "D-1", "what": "M4 unsigned"}]})
         self.assertIn("- M4 unsigned (D-1)", next(e["goal"] for e in goal if e.get("actor") == "tom-becker"))
 
+    def test_a_run_refuses_rules_it_would_overwrite(self):
+        from sim import run
+        with mock.patch.dict(os.environ, {"VXC_RULES": "{}"}), mock.patch.object(sys, "argv", ["run"]), \
+                mock.patch.object(run.signal, "signal"), mock.patch.object(run, "prepare_folder") as prepare:
+            with self.assertRaisesRegex(SystemExit, "--policy"):
+                run.main()
+        prepare.assert_not_called()
+
     def test_R039_a_difference_needs_separated_runs(self):
         runs = {"a1": 1, "a2": 3, "b1": 4, "b2": 6, "c1": 2, "c2": 9}
         with mock.patch.object(whatif, "metrics", side_effect=lambda r: [("k", "K", runs[r])]):

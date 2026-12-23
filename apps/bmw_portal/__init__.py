@@ -274,25 +274,33 @@ def _claim_refusal(facts, amount, recall_code):
     return None
 
 
-def _ask_agent(name, *args):
-    """BMW's agent functions live in agents/bmw.py; {} means "no answer" and the fixed rule applies."""
-    from agents import bmw
-    return getattr(bmw, name, lambda *_: {})(*args)
+def _check_new_claim(ctx, job_ref):
+    if known := ctx.scalar("SELECT claim_no FROM warranty_claims WHERE job_ref = ? AND status NOT IN "
+                           "('rejected', 'more_info')", [job_ref]):
+        raise ToolError(f"a claim for {job_ref} already exists: {known}")
 
 
-def _facts_for(actor, vin):
+def _check_new_goodwill(ctx, job_ref):
+    if known := ctx.scalar("SELECT request_no FROM goodwill_requests WHERE job_ref = ?", [job_ref]):
+        raise ToolError(f"goodwill for {job_ref} was already requested: {known}")
+
+
+def _facts_for(actor, vin, check_new=None, job_ref=None):
     """The checks every request to BMW starts with, then the facts, read before the slow agent call."""
     with Store.get("bmw_portal").context(actor, persona=profile(actor)) as ctx:
         _need(_user(ctx), "aftersales", "technician")
+        if check_new:
+            check_new(ctx, job_ref)
         return _car_facts(ctx, vin)
 
 
 def _ask_claims_desk(actor, args):
-    facts, amount = _facts_for(actor, args["vin"]), _claim_amount(args)
+    from agents import bmw       # imported here: only the portal service needs the LLM layer
+    facts, amount = _facts_for(actor, args["vin"], _check_new_claim, args["job_ref"]), _claim_amount(args)
     _check_dealer_ref(args["approval_ref"])
     if refusal := _claim_refusal(facts, amount, args.get("recall_code")):
         return {"decision": refusal[0], "reason": refusal[1], "decided_by": "BMW portal check"}
-    return _ask_agent("warranty_decision", actor, {**args, "amount": amount}, facts)
+    return bmw.warranty_decision(actor, {**args, "amount": amount}, facts)
 
 
 @tool("bmw_portal", "Submit a warranty or recall claim to BMW (needs the dealer's internal approval reference). BMW's claims "
@@ -304,9 +312,7 @@ def _ask_claims_desk(actor, args):
       recall_code=Param("string", "For recall work: the recall code", default=None))
 def bmw_submit_warranty_claim(ctx, vin, job_ref, description, labour_hours, parts_amount, approval_ref, recall_code=None):
     u = _user(ctx)
-    if known := ctx.scalar("SELECT claim_no FROM warranty_claims WHERE job_ref = ? AND status NOT IN "
-                           "('rejected', 'more_info')", [job_ref]):
-        raise ToolError(f"a claim for {job_ref} already exists: {known}")
+    _check_new_claim(ctx, job_ref)       # again: another call may have come first while the agent was thinking
     amount = _claim_amount({"labour_hours": labour_hours, "parts_amount": parts_amount})
     no = ctx.create("warranty_claims", dealer_no=DEALER_NO, vin=vin, job_ref=job_ref, labour_hours=labour_hours,
                     description=f"{description} [dealer approval {approval_ref}]", parts_amount=parts_amount, amount=amount,
@@ -328,13 +334,14 @@ def bmw_list_warranty_claims(ctx, status=None):
 
 
 def _ask_goodwill_desk(actor, args):
-    facts = _facts_for(actor, args["vin"])
+    from agents import bmw
+    facts = _facts_for(actor, args["vin"], _check_new_goodwill, args["job_ref"])
     _check_dealer_ref(args["approval_ref"])
     if args["amount"] <= 0:
         raise ToolError("amount must be more than 0")
     if facts["warranty"] and facts["warranty"]["warranty_until"] >= facts["today"]:
         raise ToolError("this car is still under warranty: submit a warranty claim instead")
-    return _ask_agent("goodwill_decision", actor, args, {**facts, "max_bmw_share_pct": GOODWILL_MAX_SHARE})
+    return bmw.goodwill_decision(actor, args, {**facts, "max_bmw_share_pct": GOODWILL_MAX_SHARE})
 
 
 @tool("bmw_portal", "Ask BMW to share the cost of a repair on a car that is out of warranty (goodwill). BMW's goodwill desk "
@@ -345,8 +352,7 @@ def _ask_goodwill_desk(actor, args):
       approval_ref=Param("string", "Internal approval id from the aftersales manager"))
 def bmw_request_goodwill(ctx, vin, job_ref, amount, reason, approval_ref):
     u = _user(ctx)
-    if known := ctx.scalar("SELECT request_no FROM goodwill_requests WHERE job_ref = ?", [job_ref]):
-        raise ToolError(f"goodwill for {job_ref} was already requested: {known}")
+    _check_new_goodwill(ctx, job_ref)
     no = ctx.create("goodwill_requests", dealer_no=DEALER_NO, vin=vin, job_ref=job_ref, amount=amount,
                     reason=f"{reason} [dealer approval {approval_ref}]", submitted_by=u["user_id"], submitted_at=ctx.now,
                     status="submitted")
@@ -429,11 +435,12 @@ def day_report(date: str) -> dict:
 # ---------------------------------------------------------------- technical support (answered by BMW's engineer agent)
 
 def _ask_tech_support(actor, args):
+    from agents import bmw
     if not args["symptom"].strip():
         raise ToolError("describe the symptom (what the car does, fault codes if any)")
     facts = _facts_for(actor, args["vin"])
-    return _ask_agent("tech_support_answer", actor, args["vin"], args["symptom"], args.get("question") or TECH_QUESTION,
-                               {k: facts[k] for k in ("bulletins", "open_recalls_for_vin")})
+    return bmw.tech_support_answer(actor, args["vin"], args["symptom"], args.get("question") or TECH_QUESTION,
+                                   {k: facts[k] for k in ("bulletins", "open_recalls_for_vin")})
 
 
 TECH_QUESTION = "What should we check next?"
