@@ -1,7 +1,7 @@
 # Decisions · vxc-motors-sim
 
-Decisions marked *autonomous* were taken overnight on 2026-10-30/31 while the user was away, within
-the brief and the answers the user gave (split plan questions 1–13). Review them in the morning.
+Decisions marked *autonomous* were taken overnight (2026-10-30/31 and 2026-12-23/24) while the user was
+away, within the brief they gave. They are the ones to review first.
 
 | Id | Date | Decision | Why | Alternatives | Decided by |
 |---|---|---|---|---|---|
