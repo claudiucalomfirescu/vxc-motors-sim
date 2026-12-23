@@ -58,6 +58,7 @@ class ToolClient:
             for s in specs:
                 self.specs.append(s)
                 self.where[s["function"]["name"]] = url
+        self.names = set(self.where)
 
     def call(self, name, args=None):
         """Run one tool call from the model; always returns a JSON string (errors as {"error": ...})."""
