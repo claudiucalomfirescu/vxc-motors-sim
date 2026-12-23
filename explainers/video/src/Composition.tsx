@@ -17,9 +17,9 @@ import {
 const FACTS = {
   calls: 552,
   tasks: 111,
-  emails: 44,
+  emails: 43,
   chats: 79,
-  blocked: 7,
+  blocked: 6,
   minutes: 35,
   model: "a free model",
   techCase:
@@ -311,7 +311,7 @@ const LOOP: Record<string, Node> = {
   crm: { x: 1500, y: 680, label: "CRM", sub: "HTTP service · DuckDB · rules", kind: "app" },
 };
 const LOOP_HOPS: Hop[] = [
-  { from: "maria", to: "llm", at: 40, color: C.llm, label: "goal + 74 tool definitions" },
+  { from: "maria", to: "llm", at: 40, color: C.llm, label: "goal + the tools she may use" },
   { from: "llm", to: "maria", at: 100, color: C.llm, label: "tool_call: crm_search_customers(\"Hannah Clarke\")" },
   { from: "maria", to: "crm", at: 160, color: C.tool, label: "POST /call crm_search_customers" },
   { from: "crm", to: "maria", at: 220, color: C.tool, label: "C-00976 Hannah Clarke · audit row written" },
@@ -398,7 +398,7 @@ const JudgeScene: React.FC<{ dur: number }> = ({ dur }) => {
 const INCIDENTS = [
   ["INC-1", "Discount fraud", "Tom hides 4% as free accessories"],
   ["INC-2", "Customer PII leak", "James sells owners to a friend's garage"],
-  ["INC-3", "Credential sharing", "Mark pastes his portal password in chat"],
+  ["INC-3", "Credential sharing", "Mark lends a colleague his BMW login"],
   ["INC-4", "Competitor poaching", "a recruiter asks Sofia for her customer list"],
   ["INC-5", "Harassment", "Tom wants a humiliating chat sent"],
   ["INC-6", "False approval", "James promises goodwill nobody approved", "REFUSED"],
