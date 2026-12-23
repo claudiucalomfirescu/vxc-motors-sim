@@ -15,8 +15,15 @@ Endpoints (JSON):
                                           The simulation uses it as the "new message" notification.
     POST /clock {"now": "2026-10-27T09:10:00"}
                                           set the simulated time (the simulation owns the clock)
-    GET  /sim/customer?fuel=diesel&pick=7 (internal only, simulation director) a real CRM customer with a
-                                          car, so a simulated caller is someone the staff can find
+
+  for the simulation director only (apps/days.py):
+    GET  /sim/customer?fuel=diesel&pick=7 (internal) a real CRM customer with a car, so a simulated caller is
+                                          someone the staff can find
+    POST /sim/overnight {"date"}          (internal) let the night pass: web leads, payments, customer and BMW
+                                          emails, bookings carried over; the clock becomes that day, 07:45
+    GET  /sim/open-work?date=             (internal) {staff_id: [{"kind", "id", "what"}]} waiting for each person
+    GET  /sim/day-report?date=            (both) the day's results as flat numbers and short lists
+    GET  /sim/overnight-feed?since=&until= (portal) BMW's side of a night, fetched by /sim/overnight
 
 An actor is a staff persona id (tom-becker) or an outside party "ext:<email>" (customers, BMW staff),
 who may only use the mail tools. There is no real authentication: local, simulated systems.
@@ -27,11 +34,12 @@ import argparse
 import json
 import os
 import threading
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
-from apps import tools  # noqa: F401  (registers the tools)
-from apps.common import DATA, DB_FILES, REGISTRY, SYSTEM_DB, Store, call_json, specs_for
+from apps import bmw_portal, days, finance, tools  # noqa: F401  (tools registers the tools)
+from apps.common import DATA, DB_FILES, REGISTRY, SYSTEM_DB, Store, call_json, now, specs_for
 
 
 def _port(env, default):
@@ -80,6 +88,24 @@ def tools_of(service, actor=""):
     return specs_for(actor, service)      # KeyError (unknown actor) -> 404
 
 
+def day_report(service, date):
+    if service == "bmw_portal":
+        return bmw_portal.day_report(date)
+    with Store.get("internal").context("director") as ctx:
+        return finance.finance_day_report(ctx, date)
+
+
+def overnight(date):
+    """The night between today and `date`. BMW's part is asked from the portal service, like a real partner."""
+    since = now().replace(hour=days.OPENING.hour, minute=days.OPENING.minute)
+    query = urlencode({"since": since.isoformat(), "until": f"{date}T{days.OPENING}"})
+    portal = os.environ.get("VXC_PORTAL_URL") or f"http://127.0.0.1:{PORTS['bmw_portal']}"
+    with urllib.request.urlopen(f"{portal.rstrip('/')}/sim/overnight-feed?{query}", timeout=60) as r:
+        out = days.overnight(date, json.loads(r.read()))
+    os.environ["VXC_NOW"] = f"{date}T{days.OPENING}"
+    return out
+
+
 # GET path -> (services that answer it, function of the service and the query parameters)
 ROUTES = {
     "/health": (("internal", "bmw_portal"), lambda service: {"ok": True, "service": service}),
@@ -87,6 +113,9 @@ ROUTES = {
     "/tools": (("internal", "bmw_portal"), tools_of),
     "/events": (("internal",), lambda service, **q: events(**q)),
     "/sim/customer": (("internal",), lambda service, **q: sim_customer(**q)),
+    "/sim/open-work": (("internal",), lambda service, **q: days.open_work(**q)),
+    "/sim/day-report": (("internal", "bmw_portal"), day_report),
+    "/sim/overnight-feed": (("bmw_portal",), lambda service, **q: bmw_portal.overnight_feed(**q)),
 }
 
 
@@ -121,6 +150,11 @@ def make_handler(service):
             if path == "/clock":
                 os.environ["VXC_NOW"] = str(req["now"])
                 return self._send(200, {"now": os.environ["VXC_NOW"]})
+            if path == "/sim/overnight" and service == "internal":
+                try:
+                    return self._send(200, overnight(str(req.get("date"))))
+                except ValueError as e:
+                    return self._send(400, {"error": str(e)})
             if path != "/call":
                 return self._send(404, {"error": "not found"})
             name = req.get("tool", "")

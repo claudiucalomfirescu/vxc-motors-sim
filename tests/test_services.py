@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 import unittest
+import urllib.error
 import urllib.request
 
 TMP = tempfile.mkdtemp(prefix="vxc-test-")
@@ -110,6 +111,23 @@ class Services(unittest.TestCase):
             n = st.con.execute("SELECT count(*) FROM audit_log WHERE actor='tom-becker' AND tool='dms_set_deal_price' "
                                "AND NOT ok").fetchone()[0]
         self.assertGreaterEqual(n, 1)
+
+    def test_director_routes(self):
+        portal = "http://127.0.0.1:18200"
+        work = get("/sim/open-work?date=2026-10-27")
+        self.assertIn({"approval"}, [{i["kind"] for i in work["daniel-reed"]} & {"approval"}])
+        for base in ("http://127.0.0.1:18100", portal):
+            self.assertEqual(get("/sim/day-report?date=2026-10-26", base)["date"], "2026-10-26")
+        for path, base in (("/sim/open-work", portal), ("/sim/day-report?nope=1", portal), ("/tools?actor=nobody", portal)):
+            with self.assertRaises(urllib.error.HTTPError):
+                get(path, base)
+
+    def test_zz_overnight_moves_the_clock_to_the_next_morning(self):   # last: it changes the day
+        done = post("/sim/overnight", {"date": "2026-10-28"})
+        self.assertGreater(done["web_leads"], 0)
+        self.assertEqual(os.environ["VXC_NOW"], "2026-10-28T07:45:00")
+        with self.assertRaises(urllib.error.HTTPError):
+            post("/sim/overnight", {"date": "2026-10-28"})
 
     def test_R019_link_bmw_order_creates_stock_record(self):
         victor = ToolClient("victor-hale")
