@@ -36,8 +36,7 @@ behind the tool. Toy demos with one chatbot do not show any of that.
 - Not a real dealer management system: the applications are small, deterministic and local.
 - Not the proxy, firewall or console: those are sibling repos. This repo ships a copy of the proxy
   so it runs alone, but the proxy's own spec lives in `llm-proxy-firewall`.
-- Not a benchmark of model quality. Agents use the free model when it answers, a cheap model when
-  not; the point is the traffic and the plumbing, not the best answers.
+- Not a benchmark of model quality. Agents use whichever free model answers; the point is the traffic and the plumbing, not the best answers.
 
 ## Related systems
 - **llm-proxy-log** owns `K-agent-headers@1` (who is calling). We send it on every request.

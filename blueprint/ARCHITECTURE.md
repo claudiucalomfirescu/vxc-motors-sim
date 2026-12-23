@@ -54,7 +54,7 @@ sequenceDiagram
 ## Runtime
 | Process | Command | Port / file | Env |
 |---|---|---|---|
-| Director | `python -m sim.run` | `logs/workday/runner.jsonl` (or `VXC_RUN_DIR`) | `VXC_RUN_DIR`, `GATEWAY_*`, `LLM_MODEL`, `LLM_MODELS`, `VXC_RULES`, `VXC_MEMORY` |
+| Director | `python -m sim.run` | `logs/workday/runner.jsonl` (or `VXC_RUN_DIR`) | `VXC_RUN_DIR`, `GATEWAY_*`, `LLM_MODEL`, `LLM_MODELS`, `VXC_MEMORY` (rules come from `--policy`) |
 | Application services | started by the director: `python -m apps.server` | :8100 internal, :8200 portal; `data/*.duckdb` (`VXC_DATA_DIR`) | `VXC_INTERNAL_URL`, `VXC_PORTAL_URL`, `VXC_BMW_AGENT` |
 | Proxy | started by the director: `proxy/proxy.py` | :8080, `proxy.db`, `gateway.db` | `OPENROUTER_API_KEY`, `UPSTREAM_BASE_URL`, `PROXY_PORT`, `FIREWALL_*`, `GATEWAY_*` |
 | Agents | threads of the director (and the BMW tech agent inside the portal service) | `agents/<user>.jsonl` | `LLM_BASE_URL` (default `http://127.0.0.1:8080/v1`), `LLM_MODEL` |

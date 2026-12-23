@@ -132,7 +132,8 @@ python3 -m sim.whatif --a standard --b no-firewall --repeat 2
 
 Agents never act the same way twice, so repeat the runs: the comparison marks a difference as clear only when every
 run of one side is above every run of the other. The policies are in [`sim/policies.yaml`](sim/policies.yaml):
-`standard`, `no-firewall`, `strict` and `trusting`.
+`standard`, `no-firewall`, `strict` and `trusting`. To run a single day under one of them, use
+`python3 -m sim.run --policy strict`.
 
 **One agent on its own:**
 
