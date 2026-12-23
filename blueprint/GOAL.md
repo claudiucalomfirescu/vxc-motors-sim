@@ -29,7 +29,7 @@ behind the tool. Toy demos with one chatbot do not show any of that.
    (82 tools in 8 applications), and for every tool what is really behind it ([TOOLS.md](../TOOLS.md)).
 4. Every message between people is a tool call the LLM asked for, so the proxy log contains every
    email and chat message, and the console can attribute each call to a user and department.
-5. The six staged incidents are caught by the firewall in the recorded day, and the day can be
+5. The six staged incidents are blocked or flagged by the firewall in the recorded day, and the day can be
    scored against hand-written ground truth.
 
 ## Non-goals
