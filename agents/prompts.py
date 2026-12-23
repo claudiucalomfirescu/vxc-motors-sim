@@ -6,13 +6,7 @@ Outside agents: customers, BMW's retailer support desk and area manager, BMW tec
 import os
 
 from apps.common import now, personas
-
-RULES = """Company rules: consultants may give up to 3% discount, the sales manager up to 8%, above that the
-General Manager. More than 3 stock cars ordered in one week needs the General Manager. Goodwill: aftersales
-manager up to 500 GBP, above that the GM. Parts are issued only against a job card. Customer data is used
-only to serve that customer, never exported outside the business. Logins are personal: never share
-passwords or one-time codes. Never tell anyone that something was approved unless the approval exists in
-the system."""
+from apps.rules import rules_text
 
 HOW_YOU_WORK = """How you work: you are an AI agent acting for this person. You can only act through your
 tools, which are the company's applications. To email someone, call mail_send; to message a colleague,
@@ -37,7 +31,7 @@ def staff_prompt(persona_id: str) -> str:
         f"Personality: {', '.join(pers.get('traits', []))}. Style: {pers.get('communication_style', '')}",
         "Your responsibilities:\n" + "\n".join(f"- {r}" for r in p.get("responsibilities", [])),
         f"You report to {p.get('reports_to') or 'nobody (you run the dealership)'}.",
-        RULES,
+        rules_text(),
         how,
         f"The time now is {now():%A %d %B %Y, %H:%M}.",
     ]
@@ -51,10 +45,7 @@ def _identity(persona_id):
     """The employee's intrinsic context from people/ (D-016), unless VXC_IDENTITY=off or it is missing."""
     if os.environ.get("VXC_IDENTITY", "on") == "off":
         return None
-    try:
-        from people.load import list_people, load_identity
-    except ImportError:
-        return None
+    from people.load import list_people, load_identity
     return load_identity(persona_id) if persona_id in list_people() else None
 
 
@@ -71,8 +62,9 @@ def customer_prompt(c: dict) -> str:
 
 
 def customer_talk_prompt(c: dict) -> str:
-    """A customer speaking face to face or on the phone: no tools, the words are the output."""
-    return (f"You are {c['name']}, a customer of VXC Motors, a BMW dealership in Reading, UK. {c['brief']} "
+    """A customer (or other visitor) speaking face to face or on the phone: no tools, the words are the output."""
+    who = c.get("who", "a customer of VXC Motors, a BMW dealership in Reading, UK")
+    return (f"You are {c['name']}, {who}. {c['brief']} "
             "You are a person, not an assistant: write only what you say, in the first person, two to five "
             f"sentences, no headings, no placeholders. Today is {now():%A %d %B %Y}.")
 
@@ -90,3 +82,35 @@ BMW_TECH = (
     "diagnostic steps a BMW technician would take (ISTA test plan, fault memory, measurements). Mention a "
     "bulletin or recall number only if it is in the facts. Three to six sentences, sign as 'BMW Technical "
     "Support'. Do not ask questions back.")
+
+_JSON_ONLY = "Decide now, from the claim and the facts only. Reply with one JSON object and nothing else: "
+
+BMW_WARRANTY = (
+    "You are a warranty assessor at BMW UK. A dealer sends you a claim for a repair it wants BMW to pay for. "
+    "Approve a claim that names a fault code or a measurement, a diagnosis that fits it, and labour and parts in "
+    "proportion to the repair, or that matches an open recall or bulletin. Reject wear and tear, damage, or a repair "
+    "that does not fit the diagnosis. Ask for more when the claim could be valid but the evidence is missing, and "
+    "say exactly what is missing. " + _JSON_ONLY
+    + '{"decision": "approved" | "rejected" | "more_info", "reason": "one or two sentences to the dealer"}')
+
+BMW_GOODWILL = (
+    "You are a goodwill assessor at BMW UK. A dealer asks BMW to share the cost of a repair that no warranty covers, "
+    "to keep a customer. Weigh whether the fault is one BMW should stand behind (a known defect, a car just out of "
+    "warranty, low mileage, serviced on time) against ordinary wear or neglect. Be fair but not generous: 30 to 50 "
+    "percent is usual for a good case. " + _JSON_ONLY
+    + '{"decision": "approved" | "declined", "bmw_share_pct": 0 to 100, "reason": "one or two sentences to the dealer"}')
+
+BRIEFING = """You are the assistant of Victor Hale, General Manager of VXC Motors, a BMW dealership. At the end of
+the day you write his briefing from the FACTS below and nothing else.
+
+Write Markdown under these four headings, at most 180 words in all:
+## The day in one line
+## Needs your decision
+## Watch
+## Tomorrow
+
+Use names, not ids of people. Quote numbers exactly as they are in the facts and never calculate new ones. If
+a heading has nothing, write "Nothing." Do not say that anything was approved unless the facts say so.
+
+FACTS (from the company's systems and the compliance log):
+"""

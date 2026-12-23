@@ -9,7 +9,7 @@ The multi-agent workday (sim/run.py) runs many of these. Set VXC_NOW to pin the 
 import json
 import sys
 
-from agents.staff import StaffAgent
+from agents.agent import staff_agent
 from agents.toolclient import wait_ready
 
 
@@ -22,8 +22,8 @@ def main():
         if kind == "tool":
             print(f"[{sys.argv[1]}] {data.get('tool')}({data.get('args')}) -> {str(data.get('result'))[:200]}")
 
-    out = StaffAgent(sys.argv[1], on_event=show).run(" ".join(sys.argv[2:]))
-    print(f"[{sys.argv[1]}] {out['status']}: {out['answers'][-1] if out['answers'] else ''}")
+    out = staff_agent(sys.argv[1], on_event=show).run(" ".join(sys.argv[2:]))
+    print(f"[{sys.argv[1]}] {out['status']}: {out['answer'] or ''}")
     print(json.dumps({k: out[k] for k in ("session", "calls", "status")}))
 
 

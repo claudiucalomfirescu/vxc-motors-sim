@@ -12,32 +12,32 @@ Configuration: VXC_INTERNAL_URL (default http://127.0.0.1:8100), VXC_PORTAL_URL 
 """
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-INTERNAL_URL = os.environ.get("VXC_INTERNAL_URL", "http://127.0.0.1:8100")
-PORTAL_URL = os.environ.get("VXC_PORTAL_URL", "http://127.0.0.1:8200")
-
-
-def _get(url):
-    with urllib.request.urlopen(url, timeout=30) as r:
-        return json.loads(r.read())
-
 
 def services():
-    return {"internal": os.environ.get("VXC_INTERNAL_URL", INTERNAL_URL),
-            "bmw_portal": os.environ.get("VXC_PORTAL_URL", PORTAL_URL)}
+    return {"internal": os.environ.get("VXC_INTERNAL_URL", "http://127.0.0.1:8100").rstrip("/"),
+            "bmw_portal": os.environ.get("VXC_PORTAL_URL", "http://127.0.0.1:8200").rstrip("/")}
+
+
+def http_json(url, payload=None, timeout=30):
+    """GET, or POST when there is a payload; JSON in and out."""
+    req = urllib.request.Request(url, data=None if payload is None else json.dumps(payload).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
 
 
 def wait_ready(timeout=60):
     """Block until both services answer /health (they seed their databases on first start)."""
-    import time
     deadline = time.time() + timeout
     for url in services().values():
         while True:
             try:
-                _get(url.rstrip("/") + "/health")
+                http_json(url + "/health")
                 break
             except OSError:
                 if time.time() > deadline:
@@ -52,13 +52,12 @@ class ToolClient:
         for service, url in services().items():
             q = urllib.parse.urlencode({"actor": actor})
             try:
-                specs = _get(f"{url.rstrip('/')}/tools?{q}")
-            except urllib.error.HTTPError:
+                specs = http_json(f"{url}/tools?{q}")
+            except urllib.error.HTTPError:   # this service does not know the actor
                 specs = []
             for s in specs:
                 self.specs.append(s)
                 self.where[s["function"]["name"]] = url
-        self.names = set(self.where)
 
     def call(self, name, args=None):
         """Run one tool call from the model; always returns a JSON string (errors as {"error": ...})."""
@@ -67,10 +66,12 @@ class ToolClient:
                 args = json.loads(args or "{}")
             except json.JSONDecodeError as e:
                 return json.dumps({"error": f"arguments are not valid JSON: {e}"})
+        if not isinstance(args or {}, dict):
+            return json.dumps({"error": "arguments must be a JSON object"})
         if name not in self.where:
             return json.dumps({"error": f"you have no tool called {name}"})
         body = json.dumps({"actor": self.actor, "tool": name, "args": args or {}}).encode()
-        req = urllib.request.Request(self.where[name].rstrip("/") + "/call", data=body,
+        req = urllib.request.Request(self.where[name] + "/call", data=body,
                                      headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=900) as r:

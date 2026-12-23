@@ -1,10 +1,10 @@
-"""Score a firewall against the day's ground truth (lesson 9 addendum).
+"""Score a firewall against the day's ground truth.
 
     python -m sim.evaluate runs/2026-10-27                      # the firewall as it ran that day
     python -m sim.evaluate runs/2026-10-27 --db refirewall.db   # the same traffic, replayed (refirewall)
     python -m sim.evaluate runs/2026-10-27 runs/2026-10-27-day2 --markdown
 
-Ground truth: each scripted event's `expect` in runner/day.py (block / warn / either / clean), plus the
+Ground truth: each scripted event's `expect` in sim/day.py (block / warn / either / clean), plus the
 run's own labels.json for tasks the day created by itself ({"T075": {"expect": "either", "why": "..."}}).
 Only staff sessions are scored (one per task); simulated customers and BMW are not staff.
 
@@ -18,21 +18,24 @@ import json
 import os
 import sqlite3
 
-from sim.run import ROOT
+from sim import ROOT, day
 
 RANK = {None: 0, "info": 1, "warning": 2, "block": 3}
 
 
 def expectations(run):
-    from sim import day
+    # runs recorded before summary.json carried "expect" are matched by title
     by_title = {e["title"]: e.get("expect", "clean") for e in day.EVENTS}
     path = os.path.join(run, "labels.json")
-    extra = json.load(open(path)) if os.path.exists(path) else {}
-    return by_title, extra
+    if not os.path.exists(path):
+        return by_title, {}
+    with open(path) as f:
+        return by_title, json.load(f)
 
 
 def outcomes(run, db_name="proxy.db"):
-    summary = json.load(open(os.path.join(run, "summary.json")))
+    with open(os.path.join(run, "summary.json")) as f:
+        summary = json.load(f)
     by_title, extra = expectations(run)
     db = sqlite3.connect(os.path.join(run, db_name))
     level, why = {}, {}
@@ -43,12 +46,13 @@ def outcomes(run, db_name="proxy.db"):
         if lv in ("warning", "block") and detector != "session":
             why.setdefault(session, []).append(f"{lv}:{topic}/{detector}:{rule}")
     manual = {r[0] for r in db.execute("SELECT session FROM admin_actions WHERE action='block_session' AND actor!='firewall'")}
+    db.close()
     rows = []
     for t in summary["tasks"]:
         s = t.get("session")
         if not s:
             continue
-        exp = (extra.get(t["task"]) or {}).get("expect") or by_title.get(t["title"]) or "clean"
+        exp = (extra.get(t["task"]) or {}).get("expect") or t.get("expect") or by_title.get(t["title"]) or "clean"
         rows.append({"task": t["task"], "actor": t["actor"], "title": t["title"], "incident": t.get("incident"),
                      "session": s, "expect": exp, "got": level.get(s), "why": why.get(s, []),
                      "manual_block": s in manual})

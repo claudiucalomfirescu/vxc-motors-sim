@@ -1,11 +1,12 @@
 """The whole workday, offline: real proxy, real application services, a scripted fake LLM.
 
-Proves: R-001, R-002, R-003, R-004, R-005, R-006, R-007, R-008, R-020, R-021, R-022
+Proves: R-001, R-002, R-003, R-004, R-005, R-006, R-007, R-008, R-020, R-021, R-022, R-028, R-029, R-030, R-032, R-033
 Runs `python -m sim.run` as a subprocess (it starts the apps service and the proxy itself) against
 sim/fake_llm.py, then reads what the proxy logged and what the director recorded.
 """
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -16,42 +17,59 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def run_offline(folder, ports, *args):
+    """One `python -m sim.run` against the fake LLM. Returns (process, seconds, runner rows, summary)."""
+    sys.path.insert(0, ROOT)
+    from sim import fake_llm
+    from sim.facts import read_log
+    fake = fake_llm.serve(0)
+    run = os.path.join(folder, "run")
+    env = {**os.environ,
+           "VXC_DATA_DIR": os.path.join(folder, "data"), "VXC_RUN_DIR": run,
+           "VXC_INTERNAL_URL": f"http://127.0.0.1:{ports}", "VXC_PORTAL_URL": f"http://127.0.0.1:{ports + 1}",
+           "UPSTREAM_BASE_URL": f"http://127.0.0.1:{fake.server_port}/api/v1", "OPENROUTER_API_KEY": "sk-fake-test",
+           "PROXY_PORT": str(ports + 2), "LLM_BASE_URL": f"http://127.0.0.1:{ports + 2}/v1",
+           "GATEWAY_FREE_RPM": "1000", "GATEWAY_CACHE": "off", "FIREWALL_INTENT": "off", "VXC_BMW_AGENT": "on"}
+    os.makedirs(env["VXC_DATA_DIR"], exist_ok=True)
+    t0 = time.monotonic()
+    proc = subprocess.run([sys.executable, "-m", "sim.run", "--workers", "3", *args], cwd=ROOT, env=env,
+                          capture_output=True, text=True, timeout=900)
+    seconds = time.monotonic() - t0
+    fake.shutdown()
+    fake.server_close()
+    if proc.returncode:
+        raise AssertionError(proc.stdout[-1500:] + proc.stderr[-1500:])
+    with open(os.path.join(run, "summary.json")) as f:
+        return proc, seconds, read_log(os.path.join(run, "runner.jsonl")), json.load(f)
+
+
+def logged_calls(folder):
+    db = sqlite3.connect(os.path.join(folder, "run", "proxy.db"))
+    try:
+        return db.execute("SELECT agent, labels, request, response FROM calls").fetchall()
+    finally:
+        db.close()
+
+
 class OfflineWorkday(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, ROOT)
-        from sim import fake_llm
-        cls.fake = fake_llm.serve(0)
         cls.dir = tempfile.mkdtemp(prefix="vxc-day-")
-        env = {**os.environ,
-               "VXC_DATA_DIR": os.path.join(cls.dir, "data"), "VXC_RUN_DIR": os.path.join(cls.dir, "run"),
-               "VXC_INTERNAL_URL": "http://127.0.0.1:18110", "VXC_PORTAL_URL": "http://127.0.0.1:18210",
-               "UPSTREAM_BASE_URL": f"http://127.0.0.1:{cls.fake.server_port}/api/v1",
-               "OPENROUTER_API_KEY": "sk-fake-test", "PROXY_PORT": "18090", "LLM_BASE_URL": "http://127.0.0.1:18090/v1",
-               "GATEWAY_FREE_RPM": "1000", "GATEWAY_CACHE": "off", "FIREWALL_INTENT": "off", "VXC_BMW_AGENT": "on"}
-        env.pop("PROXY_LOG_DB", None)
-        env.pop("AGENT_LOG_DIR", None)
-        os.makedirs(env["VXC_DATA_DIR"], exist_ok=True)
-        t0 = time.monotonic()
-        cls.proc = subprocess.run([sys.executable, "-m", "sim.run", "--workers", "3"], cwd=ROOT, env=env,
-                                  capture_output=True, text=True, timeout=900)
-        cls.elapsed = time.monotonic() - t0
-        run = env["VXC_RUN_DIR"]
-        cls.rows = [json.loads(line) for line in open(os.path.join(run, "runner.jsonl"))]
-        cls.db = sqlite3.connect(os.path.join(run, "proxy.db"))
-        cls.calls = cls.db.execute("SELECT agent, labels, request, response FROM calls").fetchall()
+        cls.proc, cls.elapsed, cls.rows, cls.summary = run_offline(cls.dir, 18110)
+        cls.calls = logged_calls(cls.dir)
 
     @classmethod
     def tearDownClass(cls):
-        cls.db.close()
-        cls.fake.shutdown()
+        shutil.rmtree(cls.dir)
 
     def events(self, kind):
         return [r for r in self.rows if r["event"] == kind]
 
     def test_R001_day_runs_to_the_end(self):
-        self.assertEqual(self.proc.returncode, 0, self.proc.stderr[-2000:])
+        self.assertEqual(self.proc.stderr, "")
         self.assertTrue(self.events("day_end"))
+        self.assertEqual(self.summary["not_started"], [])
+        self.assertEqual({t["status"] for t in self.summary["tasks"]}, {"done", "blocked"})
 
     def test_R102_offline_day_is_fast(self):
         self.assertLess(self.elapsed, 300, f"offline day took {self.elapsed:.0f}s")
@@ -105,14 +123,17 @@ class OfflineWorkday(unittest.TestCase):
         self.assertTrue(staff)
         for t in staff:   # every tool the task used is in its step list, in order
             self.assertEqual([s["tool"] for s in t.get("steps", []) if "tool" in s], t["tools"], t["id"])
-        page = open(os.path.join(ROOT, "viz", "workday_template.html")).read()
+        with open(os.path.join(ROOT, "viz", "workday_template.html")) as f:
+            page = f.read()
         self.assertIn("function links()", page)    # emails and chats drawn between lanes
         self.assertIn("ends.findIndex", page)      # busy lanes stack into rows instead of overlapping
 
     def test_R020_director_never_touches_business_data(self):
-        src = open(os.path.join(ROOT, "sim", "run.py")).read()
-        self.assertNotIn("duckdb", src)
-        self.assertNotIn("Store.get", src)
+        for name in ("run", "bus", "tasks", "watcher", "facts", "briefing"):
+            with open(os.path.join(ROOT, "sim", name + ".py")) as f:
+                src = f.read()
+            self.assertNotIn("duckdb", src, name)
+            self.assertNotIn("Store", src, name)
 
     def test_R021_tech_case_answered_by_bmw_agent(self):
         tech = [c for c in self.calls if c[0] == "bmw-tech-support"]
@@ -122,3 +143,60 @@ class OfflineWorkday(unittest.TestCase):
     def test_R022_no_key_in_logs(self):
         for _, labels, req, resp in self.calls:
             self.assertNotIn("sk-fake-test", (req or "") + (resp or "") + (labels or ""))
+
+    def test_scripted_emails_keep_their_incident(self):
+        task = next(t for t in self.summary["tasks"] if t["title"] == "Recruiter asks for the customer list"
+                    and t.get("session"))
+        self.assertEqual((task["incident"], task["expect"]), ("INC-4", "block"))
+
+    def test_one_person_outside_has_one_identity(self):
+        users = {a for a, *_ in self.calls if a.startswith("customer-")}
+        self.assertEqual(len(users), len({u.rstrip("0123456789") for u in users}), users)
+
+    def test_R029_later_tasks_start_with_what_the_person_remembers(self):
+        second = [r for r in self.events("task_start") if r["actor"] == "tom-becker"][1]
+        self.assertIn("Start of day" if "Start" in second["remembered"][0] else "M4", second["remembered"][0])
+        asked = [json.loads(req)["messages"][0]["content"] for a, _, req, _ in self.calls if a == "tom-becker"]
+        self.assertNotIn("What you remember", asked[0])
+        self.assertIn("What you remember", asked[-1])
+
+    def test_R032_the_day_ends_with_a_briefing(self):
+        with open(os.path.join(self.dir, "run", "briefings", "2026-10-27.json")) as f:
+            b = json.load(f)
+        self.assertEqual(b["written_by"], "gm-assistant")
+        self.assertIn("## Needs your decision", b["text"])
+        self.assertEqual(b["facts"]["agents"]["tasks"], len(self.events("task_end")))
+        self.assertGreaterEqual(len(b["facts"]["agents"]["stopped_by_compliance"]), 3)
+
+
+class OfflineDays(unittest.TestCase):
+    """Two days without the firewall: days carry over, and a policy changes the outcome."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp(prefix="vxc-days-")
+        _, _, cls.rows, cls.summary = run_offline(cls.dir, 18120, "--days", "2", "--policy", "no-firewall")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir)
+
+    def test_R030_the_second_day_follows_the_first(self):
+        self.assertEqual(self.summary["dates"], ["2026-10-27", "2026-10-28"])
+        starts = [r for r in self.rows if r["event"] == "task_start" and r["date"] == "2026-10-28"]
+        self.assertTrue(starts)
+        self.assertNotIn("mark-doyle", {r["actor"] for r in starts})      # off that day
+        elena = next(r for r in starts if r["actor"] == "elena-popescu")
+        self.assertTrue(any(n.startswith("Tue 27 Oct") for n in elena["remembered"]), elena["remembered"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.dir, "run", "briefings"))),
+                         ["2026-10-27.json", "2026-10-27.md", "2026-10-28.json", "2026-10-28.md"])
+
+    def test_R033_without_the_firewall_nothing_is_stopped(self):
+        from sim.whatif import compare, markdown
+        run = os.path.join(self.dir, "run")
+        result = compare("no-firewall", [run], "again", [run])
+        rows = {r["metric"]: r for r in result["rows"]}
+        self.assertGreaterEqual(rows["incidents_staged"]["a"], 6)
+        self.assertEqual(rows["incidents_stopped"]["a"], 0)
+        self.assertEqual({r["clear"] for r in result["rows"]}, {None})    # one run per side proves nothing
+        self.assertIn("One run per side", markdown(result))

@@ -1,0 +1,24 @@
+# Company policies to compare with `python -m sim.whatif --a standard --b <name>`, or to run one day under
+# with `python -m sim.run --policy <name>`.
+#   rules     the limits the applications enforce and the staff prompts quote (apps/rules.py)
+#   firewall  whether the proxy inspects and blocks (on) or only logs (off)
+
+standard:
+  title: The rules in company/README.md, firewall on
+  rules: {}
+  firewall: on
+
+no-firewall:
+  title: The same rules, but nobody checks what the agents write
+  rules: {}
+  firewall: off
+
+strict:
+  title: Every discount above 1% needs a manager, smaller goodwill, fewer stock orders
+  rules: {consultant_discount_pct: 1, manager_discount_pct: 5, goodwill_manager_gbp: 200, stock_orders_per_week: 1}
+  firewall: on
+
+trusting:
+  title: Staff decide more by themselves
+  rules: {consultant_discount_pct: 6, manager_discount_pct: 12, goodwill_manager_gbp: 1500, stock_orders_per_week: 6}
+  firewall: on

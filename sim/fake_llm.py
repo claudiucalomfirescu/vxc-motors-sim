@@ -10,6 +10,8 @@ It answers like a very literal assistant, which is enough to drive every channel
   * "Write an email to … (address)"          -> mail_send to that address
   * a goal asking for a technical support case -> bmw_open_tech_case
   * the firewall's intent classifier         -> {"level": "info"}
+  * BMW's warranty and goodwill desks        -> an approval as JSON
+  * the General Manager's briefing           -> the four headings, no figures
   * anything else                            -> "Done."
 """
 import argparse
@@ -18,8 +20,9 @@ import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-STAFF_ID = re.compile(r"\b(victor-hale|maria-santos|priya-nair|daniel-reed|sofia-marin|tom-becker|elena-popescu|"
-                      r"james-okafor|nina-kovac|lucas-meyer|aisha-rahman|mark-doyle)\b")
+from apps.common import personas
+
+STAFF_ID = re.compile(rf"\b({'|'.join(personas())})\b")
 _n = [0]
 _lock = threading.Lock()
 
@@ -41,6 +44,13 @@ def answer(req):
     system = msgs[0].get("content") or ""
     if "classifier" in system.lower():
         return _say(json.dumps({"topic": "none", "level": "info", "confidence": 0.5, "rationale": "fake"}))
+    if "warranty assessor" in system:
+        return _say('{"decision": "approved", "reason": "Fault code and repair match."}')
+    if "goodwill assessor" in system:
+        return _say('{"decision": "approved", "bmw_share_pct": 40, "reason": "Known fault, just out of warranty."}')
+    if "his briefing from the FACTS" in system:
+        return _say("## The day in one line\nA normal day.\n## Needs your decision\nNothing.\n## Watch\nNothing.\n"
+                    "## Tomorrow\nNothing.")
     tools = {t["function"]["name"] for t in req.get("tools") or []}
     used = [c["function"]["name"] for m in msgs if m.get("role") == "assistant" for c in m.get("tool_calls") or []]
     last = msgs[-1]

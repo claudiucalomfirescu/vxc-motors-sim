@@ -51,8 +51,8 @@ sections in that order, frontmatter stripped.
 `vote` {`ballots`[{who, votes[]}], `ranking`[{n, who, title, votes}]}, `story`[], `commitments`[].
 
 **CLI.** `python3 -m offsite.run --out DIR [--fake] [--seed N] [--min-gap S] [--model M] [--timeout S] [--facts FILE]`;
-`python3 -m offsite.replay DIR` writes `DIR/replay.html`. Env: `OFFSITE_PRIMARY_MODEL`, `OFFSITE_FALLBACK_MODEL`,
-`OFFSITE_MIN_GAP_S`, plus the `llm/` client's `LLM_BASE_URL`, `LLM_API_KEY`.
+`python3 -m offsite.replay DIR` writes `DIR/replay.html`. Env: `OFFSITE_MIN_GAP_S`,
+plus the `llm/` client's `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODELS`.
 
 ## Requirements
 - **R-OFF-001** Each of the 12 employees MUST have resume, job, persona and soul files per K-people@1, each with
@@ -74,8 +74,7 @@ sections in that order, frontmatter stripped.
 - **R-OFF-009** The General Manager's review steps MUST receive the fact sheet and be told to quote only it.
   *Check:* read the review messages against `factsheet.json`.
 - **R-OFF-010** A failed or empty call MUST NOT stop the meeting: up to 3 attempts, then a scene line says the
-  message did not come through. Free model first; after 2 consecutive free failures the paid fallback is used
-  for the next 15 calls, then one probe of the free model (a failed probe switches back at once). Calls start at least `--min-gap` seconds apart (default 20 s = 3 per minute).
+  message did not come through. The `llm/` client asks the next free model when one fails. Calls start at least `--min-gap` seconds apart (default 20 s = 3 per minute).
 - **R-OFF-011** Each message's model output MUST be cleaned: reasoning blocks, a leading "Name:" and wrapping
   quotes removed; a trailing `NEXT:` line removed from the text and used only to pick speakers.
 - **R-OFF-012** The replay MUST play events in order with play/pause/step/speed/show-all, light and dark themes,
