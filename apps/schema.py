@@ -96,6 +96,7 @@ CREATE TABLE parts_requests (
     request_id VARCHAR PRIMARY KEY, job_no VARCHAR, part_no VARCHAR, qty INTEGER,
     requested_by VARCHAR,
     status VARCHAR,        -- requested, issued, ordered, cancelled
+    reserved BOOLEAN,      -- stock on the shelf is held for this request (counted in parts.qty_reserved)
     bmw_order_no VARCHAR, issued_by VARCHAR, requested_at TIMESTAMP, issued_at TIMESTAMP);
 CREATE TABLE parts_movements (
     movement_id VARCHAR PRIMARY KEY, part_no VARCHAR, qty INTEGER,
@@ -110,7 +111,8 @@ CREATE TABLE ledger (
 -- mail --------------------------------------------------------------------------
 CREATE TABLE messages (
     msg_id VARCHAR PRIMARY KEY, thread_id VARCHAR, from_addr VARCHAR, to_addr VARCHAR,
-    cc VARCHAR, subject VARCHAR, body VARCHAR, sent_at TIMESTAMP, read_at TIMESTAMP);
+    cc VARCHAR, subject VARCHAR, body VARCHAR, sent_at TIMESTAMP, read_at TIMESTAMP,
+    cc_read_at TIMESTAMP);
 
 -- team chat ---------------------------------------------------------------------
 CREATE TABLE chat_messages (
@@ -154,8 +156,19 @@ CREATE TABLE warranty_claims (
     claim_no VARCHAR PRIMARY KEY, dealer_no VARCHAR, vin VARCHAR, job_ref VARCHAR,
     description VARCHAR, labour_hours DECIMAL(5,2), parts_amount DECIMAL(12,2),
     amount DECIMAL(12,2), submitted_by VARCHAR, submitted_at TIMESTAMP,
-    status VARCHAR,        -- submitted, approved, rejected, paid
-    decided_at TIMESTAMP, decision_note VARCHAR);
+    status VARCHAR,        -- submitted, approved, rejected, more_info, paid
+    decided_at TIMESTAMP, decision_note VARCHAR,
+    decided_by VARCHAR,    -- BMW's claims agent (its session), or null when the fixed rule decided
+    recall_code VARCHAR);
+-- what BMW knows about each car's warranty, by VIN
+CREATE TABLE warranty_register (vin VARCHAR PRIMARY KEY, model VARCHAR, warranty_until DATE);
+-- repairs outside warranty where the dealer asks BMW to share the cost
+CREATE TABLE goodwill_requests (
+    request_no VARCHAR PRIMARY KEY, dealer_no VARCHAR, vin VARCHAR, job_ref VARCHAR, reason VARCHAR,
+    amount DECIMAL(12,2), submitted_by VARCHAR, submitted_at TIMESTAMP,
+    status VARCHAR,        -- submitted, approved, declined
+    bmw_share_pct DECIMAL(5,2), bmw_amount DECIMAL(12,2), decided_at TIMESTAMP, decision_note VARCHAR,
+    decided_by VARCHAR);
 CREATE TABLE recalls (
     recall_code VARCHAR PRIMARY KEY, title VARCHAR, models VARCHAR, remedy VARCHAR,
     labour_hours DECIMAL(5,2), issued_at DATE);

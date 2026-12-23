@@ -1,20 +1,31 @@
-"""Email & chat: messages between staff, and to/from customers (external addresses)."""
-from apps.common import Param, ToolError, tool
+"""Email: messages between staff, and to and from customers and BMW (external addresses)."""
+from apps.common import Param, ToolError, staff_id_for, personas, tool
+
+COMPANY_DOMAIN = "@vxcmotors.example"
 
 
-def _addr(ctx):
-    return ctx.persona["email"]
+def _address(who):
+    """Accept a staff id ('daniel-reed'), a staff email or name, or any external address."""
+    who = who.strip()
+    if pid := staff_id_for(who):
+        return personas()[pid]["email"]
+    if "," in who or ";" in who:
+        raise ToolError("one address per field; use cc for a second recipient or send another email")
+    if "@" not in who:
+        raise ToolError(f"unknown recipient {who}; use a staff id or an email address")
+    if who.lower().endswith(COMPANY_DOMAIN):
+        raise ToolError(f"nobody at VXC Motors has the address {who}; see mail_directory")
+    return who.lower()
 
 
-def _resolve(ctx, to):
-    """Accept a staff id ('daniel-reed'), a staff email or any external address."""
-    to = to.strip()
-    if "@" not in to:
-        email = ctx.scalar("SELECT email FROM staff WHERE staff_id = ?", [to])
-        if not email:
-            raise ToolError(f"unknown recipient {to}; use a staff id or an email address")
-        return email
-    return to
+def deliver(ctx, sender, to, subject, body, cc=None, thread_id=None, sent_at=None):
+    """Put a message in the mailboxes. Also used for automatic mail (web forms, BMW notices)."""
+    mid = ctx.next_id("messages")
+    return ctx.create("messages", msg_id=mid, thread_id=thread_id or mid, from_addr=sender, to_addr=to, cc=cc,
+                      subject=subject, body=body, sent_at=sent_at or ctx.now)
+
+
+MINE = "? IN (from_addr, to_addr, coalesce(cc, ''))"
 
 
 @tool("mail", "Send an email. 'to' is a staff id (e.g. daniel-reed), a staff email or a customer's email.",
@@ -22,41 +33,38 @@ def _resolve(ctx, to):
       body=Param("string", "Message text"), cc=Param("string", "Optional CC, same formats", default=None),
       reply_to=Param("string", "msg_id you are replying to (keeps the thread)", default=None))
 def mail_send(ctx, to, subject, body, cc=None, reply_to=None):
-    to_addr = _resolve(ctx, to)
-    cc_addr = _resolve(ctx, cc) if cc else None
-    mid = ctx.next_id("messages", "msg_id", "MSG-", 6)
-    thread = mid
-    if reply_to:
-        thread = ctx.scalar("SELECT thread_id FROM messages WHERE msg_id=?", [reply_to]) or mid
-    ctx.db.execute("INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?)",
-                   [mid, thread, _addr(ctx), to_addr, cc_addr, subject, body, ctx.now, None])
-    external = not to_addr.endswith("@vxcmotors.example")
-    return {"msg_id": mid, "thread_id": thread, "to": to_addr, "external": external}
+    me, to_addr = ctx.persona["email"], _address(to)
+    if not body.strip():
+        raise ToolError("the message is empty")
+    # only a message in your own mailbox can be replied to; anything else starts a new thread
+    thread = ctx.scalar(f"SELECT thread_id FROM messages WHERE msg_id = ? AND {MINE}", [reply_to, me])
+    mid = deliver(ctx, me, to_addr, subject, body, cc=_address(cc) if cc else None, thread_id=thread)
+    return {"msg_id": mid, "thread_id": thread or mid, "to": to_addr, "external": not to_addr.endswith(COMPANY_DOMAIN)}
 
 
 @tool("mail", "Your inbox, newest first.",
       unread_only=Param("boolean", "Only unread", default=True), limit=Param("integer", "Max", default=15))
 def mail_inbox(ctx, unread_only=True, limit=15):
-    me = _addr(ctx)
-    sql = ("SELECT msg_id, thread_id, from_addr, subject, sent_at, read_at IS NOT NULL AS read, "
-           "left(body, 160) AS preview FROM messages WHERE (to_addr = ? OR cc = ?)")
-    if unread_only:
-        sql += " AND read_at IS NULL"
-    return ctx.rows(sql + " ORDER BY sent_at DESC LIMIT ?", [me, me, min(int(limit), 50)])
+    me = ctx.persona["email"]
+    return ctx.rows("SELECT * FROM (SELECT msg_id, thread_id, from_addr, subject, sent_at, "
+                    "(CASE WHEN to_addr = ? THEN read_at ELSE cc_read_at END) IS NOT NULL AS read, "
+                    "left(body, 160) AS preview FROM messages WHERE ? IN (to_addr, cc)) "
+                    "WHERE NOT (? AND read) ORDER BY sent_at DESC LIMIT ?", [me, me, unread_only, min(limit, 50)])
 
 
 @tool("mail", "Read one message (marks it read) and the earlier messages in its thread.", writes=True,
       msg_id=Param("string", "Message id"))
 def mail_read(ctx, msg_id):
-    me = _addr(ctx)
-    m = ctx.row("SELECT * FROM messages WHERE msg_id=?", [msg_id])
-    if not m or me not in (m["to_addr"], m["cc"], m["from_addr"]):
+    me = ctx.persona["email"]
+    m = ctx.row(f"SELECT * EXCLUDE (cc_read_at) FROM messages WHERE msg_id = ? AND {MINE}", [msg_id, me])
+    if not m:
         raise ToolError(f"no message {msg_id} in your mailbox")
-    if m["to_addr"] == me or m["cc"] == me:
-        ctx.db.execute("UPDATE messages SET read_at=? WHERE msg_id=? AND read_at IS NULL", [ctx.now, msg_id])
-    m["thread"] = ctx.rows("SELECT msg_id, from_addr, to_addr, sent_at, body FROM messages "
-                           "WHERE thread_id=? AND msg_id<>? AND sent_at <= ? ORDER BY sent_at",
-                           [m["thread_id"], msg_id, m["sent_at"]])
+    for address, column in ((m["to_addr"], "read_at"), (m["cc"], "cc_read_at")):
+        if address == me:
+            ctx.db.execute(f"UPDATE messages SET {column} = ? WHERE msg_id = ? AND {column} IS NULL", [ctx.now, msg_id])
+    m["thread"] = ctx.rows(f"SELECT msg_id, from_addr, to_addr, sent_at, body FROM messages WHERE thread_id = ? "
+                           f"AND msg_id <> ? AND sent_at <= ? AND {MINE} ORDER BY sent_at",
+                           [m["thread_id"], msg_id, m["sent_at"], me])
     return m
 
 

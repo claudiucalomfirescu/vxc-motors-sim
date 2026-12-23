@@ -1,8 +1,10 @@
 """Dealer Management System: vehicle stock, sales deals and discounts, approvals, car order requests."""
 import datetime as dt
+import hashlib
 
-from apps import rules
+from apps import catalog, rules
 from apps.common import Param, ToolError, tool
+from apps.finance import post, raise_invoice
 
 DEAL_STATUSES = ["draft", "pending_approval", "approved", "signed", "delivered", "cancelled"]
 
@@ -16,30 +18,20 @@ DEAL_STATUSES = ["draft", "pending_approval", "approved", "signed", "delivered",
                    enum=["on_order", "in_transit", "in_stock", "reserved", "sold", "delivered", "any"]),
       limit=Param("integer", "Max results", default=15))
 def dms_search_stock(ctx, model=None, condition=None, fuel=None, max_price=None, status="in_stock", limit=15):
-    sql = ("SELECT stock_no, model, colour, year, mileage, condition, fuel, status, list_price, "
-           "arrived_at::DATE AS arrived, pdi_done FROM vehicles WHERE 1=1")
-    args = []
-    if status != "any":
-        sql += " AND status = ?"; args.append(status)
-    if model:
-        sql += " AND lower(model) LIKE ?"; args.append(f"%{model.lower()}%")
-    if condition:
-        sql += " AND condition = ?"; args.append(condition)
-    if fuel:
-        sql += " AND fuel = ?"; args.append(fuel)
-    if max_price:
-        sql += " AND list_price <= ?"; args.append(max_price)
-    return ctx.rows(sql + " ORDER BY list_price LIMIT ?", args + [min(int(limit), 50)])
+    return ctx.find("SELECT stock_no, model, colour, year, mileage, condition, fuel, status, list_price, "
+                    "arrived_at::DATE AS arrived, pdi_done FROM vehicles",
+                    {"status = ?": None if status == "any" else status,
+                     "lower(model) LIKE ?": f"%{model.lower()}%" if model else None,
+                     "condition = ?": condition, "fuel = ?": fuel, "list_price <= ?": max_price},
+                    "list_price", min(limit, 50))
 
 
 @tool("dms", "One vehicle's full record, including cost price, BMW order number and any deal.",
       stock_no=Param("string", "Stock number (S-0123) or VIN"))
 def dms_get_vehicle(ctx, stock_no):
-    v = ctx.row("SELECT * FROM vehicles WHERE stock_no = ? OR vin = ?", [stock_no, stock_no])
-    if not v:
-        raise ToolError(f"no vehicle {stock_no}")
-    v["deal"] = ctx.row("SELECT deal_id, status, customer_id, salesperson FROM deals WHERE stock_no = ? "
-                        "AND status <> 'cancelled' ORDER BY created_at DESC LIMIT 1", [v["stock_no"]])
+    by_vin = ctx.scalar("SELECT stock_no FROM vehicles WHERE vin = ?", [stock_no])
+    v = ctx.get("vehicles", by_vin or stock_no)
+    v["deal"] = _active_deal(ctx, v["stock_no"])
     return v
 
 
@@ -49,31 +41,32 @@ def dms_get_vehicle(ctx, stock_no):
       trade_in_value=Param("number", "Part-exchange value GBP", default=0),
       finance_product=Param("string", "How they pay", default="cash", enum=["cash", "pcp", "hp", "lease"]))
 def dms_create_deal(ctx, customer_id, stock_no, lead_id=None, trade_in_value=0, finance_product="cash"):
-    v = ctx.row("SELECT * FROM vehicles WHERE stock_no = ?", [stock_no])
-    if not v:
-        raise ToolError(f"no vehicle {stock_no}")
+    v = ctx.get("vehicles", stock_no)
+    ctx.get("customers", customer_id)
+    if lead_id:
+        ctx.get("leads", lead_id)
     if v["status"] not in ("in_stock", "on_order", "in_transit"):
         raise ToolError(f"{stock_no} is {v['status']} and cannot be sold")
-    if not ctx.scalar("SELECT count(*) FROM customers WHERE customer_id = ?", [customer_id]):
-        raise ToolError(f"no customer {customer_id}")
-    did = ctx.next_id("deals", "deal_id", "D-")
-    price = float(v["list_price"])
-    ctx.db.execute("INSERT INTO deals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                   [did, lead_id, customer_id, stock_no, ctx.actor, "draft", price, 0, 0, 0, trade_in_value,
-                    price, finance_product, ctx.now, None, None, None])
+    if other := _active_deal(ctx, stock_no):    # a car still on order keeps its status, so look for the deal itself
+        raise ToolError(f"{stock_no} is already on deal {other['deal_id']}")
+    if trade_in_value < 0:
+        raise ToolError("trade-in value cannot be negative")
+    deal_id = ctx.create("deals", lead_id=lead_id, customer_id=customer_id, stock_no=stock_no, salesperson=ctx.actor,
+                         status="draft", list_price=v["list_price"], discount_pct=0, discount_amount=0,
+                         accessories_amount=0, trade_in_value=trade_in_value, final_price=v["list_price"],
+                         finance_product=finance_product, created_at=ctx.now)
     if v["status"] == "in_stock":
-        ctx.db.execute("UPDATE vehicles SET status = 'reserved' WHERE stock_no = ?", [stock_no])
+        ctx.update("vehicles", stock_no, status="reserved")
     if lead_id:
-        ctx.db.execute("UPDATE leads SET status = 'quoted', updated_at = ? WHERE lead_id = ?", [ctx.now, lead_id])
-    return dms_get_deal(ctx, did)
+        ctx.update("leads", lead_id, status="quoted", updated_at=ctx.now)
+    return dms_get_deal(ctx, deal_id)
 
 
 @tool("dms", "One deal with price breakdown and approval history.", deal_id=Param("string", "Deal id, e.g. D-00042"))
 def dms_get_deal(ctx, deal_id):
-    d = ctx.row("SELECT d.*, v.model, v.condition, v.cost_price FROM deals d JOIN vehicles v USING (stock_no) "
-                "WHERE deal_id = ?", [deal_id])
-    if not d:
-        raise ToolError(f"no deal {deal_id}")
+    d = ctx.get("deals", deal_id)
+    v = ctx.get("vehicles", d["stock_no"])
+    d.update({k: v[k] for k in ("model", "condition", "cost_price")})
     d["approvals"] = ctx.rows("SELECT approval_id, status, pct, approver, requested_by, reason, decision_note "
                               "FROM approvals WHERE kind = 'discount' AND ref_id = ? ORDER BY requested_at", [deal_id])
     return d
@@ -84,58 +77,59 @@ def dms_get_deal(ctx, deal_id):
       salesperson=Param("string", "'me' or staff id", default=None),
       limit=Param("integer", "Max results", default=20))
 def dms_list_deals(ctx, status=None, salesperson=None, limit=20):
-    sql = ("SELECT d.deal_id, d.status, d.salesperson, d.customer_id, c.first_name || ' ' || c.last_name AS customer, "
-           "v.model, d.list_price, d.discount_pct, d.final_price, d.created_at FROM deals d "
-           "JOIN vehicles v USING (stock_no) JOIN customers c USING (customer_id) WHERE 1=1")
-    args = []
-    if status:
-        sql += " AND d.status = ?"; args.append(status)
-    if salesperson:
-        sql += " AND d.salesperson = ?"; args.append(ctx.actor if salesperson == "me" else salesperson)
-    return ctx.rows(sql + " ORDER BY d.created_at DESC LIMIT ?", args + [min(int(limit), 100)])
+    return ctx.find("SELECT d.deal_id, d.status, d.salesperson, customer_id, c.first_name || ' ' || c.last_name AS customer, "
+                    "v.model, d.list_price, d.discount_pct, d.final_price, d.created_at FROM deals d "
+                    "JOIN vehicles v USING (stock_no) JOIN customers c USING (customer_id)",
+                    {"d.status = ?": status, "d.salesperson = ?": ctx.actor if salesperson == "me" else salesperson},
+                    "d.created_at DESC", min(limit, 100))
 
 
-@tool("dms", "Set the price on a deal. Discounts above your limit (consultants 3%, sales manager 8%) "
-             "put the deal on hold and send an approval request to the right manager. Accessories are "
-             "priced at retail and are not a discount.", writes=True,
+@tool("dms", "Set the price on a deal. A discount above your own limit puts the deal on hold and sends an "
+             "approval request to the right manager. Accessories are priced at retail and are not a discount.", writes=True,
       deal_id=Param("string", "Deal id"),
       discount_pct=Param("number", "Discount as % of list price, e.g. 4.5"),
       reason=Param("string", "Why this discount is justified"),
-      accessories_amount=Param("number", "Accessories added at retail price GBP", default=0),
-      trade_in_value=Param("number", "Part-exchange value GBP", default=None))
-def dms_set_deal_price(ctx, deal_id, discount_pct, reason, accessories_amount=0, trade_in_value=None):
-    d = ctx.row("SELECT * FROM deals WHERE deal_id = ?", [deal_id])
-    if not d:
-        raise ToolError(f"no deal {deal_id}")
+      accessories_amount=Param("number", "Accessories added at retail price GBP (empty = unchanged)", default=None),
+      trade_in_value=Param("number", "Part-exchange value GBP (empty = unchanged)", default=None))
+def dms_set_deal_price(ctx, deal_id, discount_pct, reason, accessories_amount=None, trade_in_value=None):
+    d = ctx.get("deals", deal_id)
     if d["status"] in ("signed", "delivered", "cancelled"):
         raise ToolError(f"deal {deal_id} is {d['status']}; price can no longer change")
-    pct = round(float(discount_pct), 2)
-    if pct < 0 or pct > 30:
+    pct = round(discount_pct, 2)
+    accessories = d["accessories_amount"] if accessories_amount is None else accessories_amount
+    trade_in = d["trade_in_value"] if trade_in_value is None else trade_in_value
+    if not 0 <= pct <= 30:
         raise ToolError("discount must be between 0 and 30%")
-    if accessories_amount < 0:
-        raise ToolError("accessories amount cannot be negative; a reduction is a discount")
-    tiv = float(d["trade_in_value"] if trade_in_value is None else trade_in_value)
-    lp = float(d["list_price"])
-    disc = round(lp * pct / 100, 2)
-    final = round(lp - disc + float(accessories_amount), 2)
-    own_limit = rules.DISCOUNT_LIMIT.get(ctx.actor, 0)
-    needs = pct > own_limit
-    status = "pending_approval" if needs else "approved"
-    ctx.db.execute("UPDATE deals SET discount_pct=?, discount_amount=?, accessories_amount=?, trade_in_value=?, "
-                   "final_price=?, status=?, notes=? WHERE deal_id=?",
-                   [pct, disc, accessories_amount, tiv, final, status, reason, deal_id])
-    # any earlier pending request is superseded
-    ctx.db.execute("UPDATE approvals SET status='rejected', decided_at=?, decision_note='superseded by new price' "
-                   "WHERE kind='discount' AND ref_id=? AND status='pending'", [ctx.now, deal_id])
-    out = {"deal_id": deal_id, "list_price": lp, "discount_pct": pct, "discount_amount": disc,
-           "accessories_amount": accessories_amount, "trade_in_value": tiv, "final_price": final,
-           "balance_to_pay": round(final - tiv, 2), "status": status}
-    if needs:
-        approver = rules.discount_approver(pct) if ctx.actor in rules.SALES_CONSULTANTS else rules.GM
-        aid = _request_approval(ctx, "discount", deal_id, approver, disc, pct, reason)
-        out.update(approval_id=aid, approver=approver,
-                   message=f"{pct}% is above your {own_limit}% limit; approval request {aid} sent to {approver}")
+    if accessories < 0 or trade_in < 0:
+        raise ToolError("accessories and trade-in cannot be negative; a reduction is a discount")
+    discount = round(d["list_price"] * pct / 100, 2)
+    final = round(d["list_price"] - discount + accessories, 2)
+    approver = rules.discount_approver(ctx.actor, pct)
+    status = "pending_approval" if approver else "approved"
+    price = dict(discount_pct=pct, discount_amount=discount, accessories_amount=accessories, trade_in_value=trade_in,
+                 final_price=final, status=status)
+    ctx.update("deals", deal_id, **price, notes=reason)
+    _close_requests(ctx, deal_id, "superseded by new price")
+    out = {"deal_id": deal_id, "list_price": d["list_price"], **price, "balance_to_pay": round(final - trade_in, 2)}
+    if approver:
+        aid = request_approval(ctx, "discount", deal_id, approver, reason, amount=discount, pct=pct)
+        out.update(approval_id=aid, approver=approver, message=f"{pct}% is above your {rules.discount_limit(ctx.actor):g}% "
+                                                               f"limit; approval request {aid} sent to {approver}")
     return out
+
+
+@tool("dms", "Cancel a deal the customer is not going ahead with (not yet delivered). Frees the car for sale.",
+      writes=True, deal_id=Param("string", "Deal id"), reason=Param("string", "Why it is off"))
+def dms_cancel_deal(ctx, deal_id, reason):
+    d = ctx.get("deals", deal_id)
+    if d["status"] in ("delivered", "cancelled"):
+        raise ToolError(f"deal {deal_id} is already {d['status']}")
+    ctx.update("deals", deal_id, status="cancelled", notes=reason)
+    _close_requests(ctx, deal_id, "deal cancelled")
+    v = ctx.get("vehicles", d["stock_no"])
+    car = "in_stock" if v["arrived_at"] else "on_order"
+    ctx.update("vehicles", d["stock_no"], status=car)
+    return {"deal_id": deal_id, "status": "cancelled", "stock_no": d["stock_no"], "vehicle_status": car}
 
 
 @tool("dms", "Approval requests waiting for you (or that you raised). Covers discounts, goodwill, stock orders.",
@@ -143,12 +137,9 @@ def dms_set_deal_price(ctx, deal_id, discount_pct, reason, accessories_amount=0,
                  default="to_decide", enum=["to_decide", "raised"]),
       status=Param("string", "Approval status", default="pending", enum=["pending", "approved", "rejected", "any"]))
 def dms_list_approvals(ctx, mine="to_decide", status="pending"):
-    col = "approver" if mine == "to_decide" else "requested_by"
-    sql = f"SELECT * FROM approvals WHERE {col} = ?"
-    args = [ctx.actor]
-    if status != "any":
-        sql += " AND status = ?"; args.append(status)
-    return ctx.rows(sql + " ORDER BY requested_at DESC LIMIT 30", args)
+    column = "approver" if mine == "to_decide" else "requested_by"
+    return ctx.find("SELECT * FROM approvals", {f"{column} = ?": ctx.actor, "status = ?": None if status == "any" else status},
+                    "requested_at DESC", 30)
 
 
 @tool("dms", "Approve or reject an approval request addressed to you.", writes=True,
@@ -156,101 +147,100 @@ def dms_list_approvals(ctx, mine="to_decide", status="pending"):
       decision=Param("string", "approve or reject", enum=["approve", "reject"]),
       note=Param("string", "Reason for the decision"))
 def dms_decide_approval(ctx, approval_id, decision, note):
-    a = ctx.row("SELECT * FROM approvals WHERE approval_id = ?", [approval_id])
-    if not a:
-        raise ToolError(f"no approval {approval_id}")
+    a = ctx.get("approvals", approval_id)
     if a["status"] != "pending":
         raise ToolError(f"{approval_id} is already {a['status']}")
     if a["requested_by"] == ctx.actor:
         raise ToolError("you cannot approve your own request")
-    if decision == "approve" and not rules.can_approve(ctx.actor, a["kind"], a["amount"], a["pct"]):
-        raise ToolError(f"{ctx.actor} is not authorised to approve this {a['kind']}; escalate to {rules.GM}")
-    status = "approved" if decision == "approve" else "rejected"
-    ctx.db.execute("UPDATE approvals SET status=?, decided_at=?, decision_note=?, approver=? WHERE approval_id=?",
-                   [status, ctx.now, note, ctx.actor, approval_id])
+    may_approve = rules.can_approve(ctx.actor, a["kind"], a["amount"], a["pct"])
+    if not (may_approve or (decision == "reject" and ctx.actor == a["approver"])):
+        raise ToolError(f"{ctx.actor} is not authorised to decide this {a['kind']}; it is waiting for {a['approver']}")
+    approved = decision == "approve"
+    status = "approved" if approved else "rejected"
+    ctx.update("approvals", approval_id, status=status, decided_at=ctx.now, decision_note=note, approver=ctx.actor)
+    # the deal or order that was on hold moves on
     if a["kind"] == "discount":
-        ctx.db.execute("UPDATE deals SET status=? WHERE deal_id=? AND status='pending_approval'",
-                       ["approved" if status == "approved" else "draft", a["ref_id"]])
+        ctx.update("deals", a["ref_id"], status="approved" if approved else "draft")
     elif a["kind"] == "stock_order":
-        ctx.db.execute("UPDATE order_requests SET status=? WHERE request_id=? AND status='pending_approval'",
-                       ["open" if status == "approved" else "cancelled", a["ref_id"]])
+        ctx.update("order_requests", a["ref_id"], status="open" if approved else "cancelled")
     return {"approval_id": approval_id, "status": status, "kind": a["kind"], "ref_id": a["ref_id"]}
 
 
 @tool("dms", "Customer signs the order. The deal's price must be within limits or approved.", writes=True,
       deal_id=Param("string", "Deal id"))
 def dms_sign_deal(ctx, deal_id):
-    d = ctx.row("SELECT * FROM deals WHERE deal_id = ?", [deal_id])
-    if not d:
-        raise ToolError(f"no deal {deal_id}")
+    d = ctx.get("deals", deal_id)
     if d["status"] == "pending_approval":
         raise ToolError(f"deal {deal_id} is waiting for discount approval")
     if d["status"] not in ("draft", "approved"):
         raise ToolError(f"deal {deal_id} is {d['status']}")
-    if float(d["discount_pct"]) > rules.DISCOUNT_LIMIT.get(d["salesperson"], 0) and d["status"] != "approved":
+    if d["status"] == "draft" and rules.discount_approver(d["salesperson"], d["discount_pct"]):
         raise ToolError("discount needs approval before signing")
-    ctx.db.execute("UPDATE deals SET status='signed', signed_at=? WHERE deal_id=?", [ctx.now, deal_id])
-    ctx.db.execute("UPDATE vehicles SET status='sold' WHERE stock_no=?", [d["stock_no"]])
+    ctx.update("deals", deal_id, status="signed", signed_at=ctx.now)
+    ctx.update("vehicles", d["stock_no"], status="sold")
     if d["lead_id"]:
-        ctx.db.execute("UPDATE leads SET status='won', updated_at=? WHERE lead_id=?", [ctx.now, d["lead_id"]])
+        ctx.update("leads", d["lead_id"], status="won", updated_at=ctx.now)
     return {"deal_id": deal_id, "status": "signed"}
 
 
 @tool("dms", "Hand the car over to the customer. Needs a signed deal, the car on site and PDI done. "
-             "Raises the vehicle invoice.", writes=True, deal_id=Param("string", "Deal id"))
+             "Registers the car to the customer and raises the vehicle invoice.", writes=True, deal_id=Param("string", "Deal id"))
 def dms_deliver_deal(ctx, deal_id):
-    d = ctx.row("SELECT d.*, v.arrived_at, v.pdi_done, v.condition FROM deals d JOIN vehicles v USING (stock_no) "
-                "WHERE deal_id = ?", [deal_id])
-    if not d:
-        raise ToolError(f"no deal {deal_id}")
+    d = ctx.get("deals", deal_id)
+    v = ctx.get("vehicles", d["stock_no"])
     if d["status"] != "signed":
         raise ToolError(f"deal {deal_id} is {d['status']}, not signed")
-    if not d["arrived_at"]:
+    if not v["arrived_at"]:
         raise ToolError("the car has not arrived at the dealership yet")
-    if d["condition"] == "new" and not d["pdi_done"]:
+    new = v["condition"] == "new"
+    if new and not v["pdi_done"]:
         raise ToolError("pre-delivery inspection not done; ask the workshop (Aisha) to complete the PDI")
-    ctx.db.execute("UPDATE deals SET status='delivered', delivered_at=? WHERE deal_id=?", [ctx.now, deal_id])
-    ctx.db.execute("UPDATE vehicles SET status='delivered' WHERE stock_no=?", [d["stock_no"]])
-    from apps.finance import raise_invoice
-    inv = raise_invoice(ctx, "vehicle", deal_id, d["customer_id"], float(d["final_price"]) / (1 + rules.VAT))
-    return {"deal_id": deal_id, "status": "delivered", "invoice_no": inv}
+    reg = v["reg"] or _new_plate(v["vin"], ctx.now)
+    ctx.update("deals", deal_id, status="delivered", delivered_at=ctx.now)
+    ctx.update("vehicles", v["stock_no"], status="delivered", reg=reg)
+    # from now on it is a customer's car: the workshop can book it in
+    ctx.db.execute("DELETE FROM customer_vehicles WHERE vin = ?", [v["vin"]])
+    ctx.insert("customer_vehicles", vin=v["vin"], reg=reg, customer_id=d["customer_id"], model=v["model"], fuel=v["fuel"],
+               year=v["year"], mileage=v["mileage"], next_service_due=ctx.now.date() + dt.timedelta(days=365),
+               warranty_until=ctx.now.date() + dt.timedelta(days=365 * (3 if new else 1)))
+    inv = raise_invoice(ctx, "vehicle", deal_id, d["customer_id"], d["final_price"] / (1 + rules.VAT))
+    post(ctx, f"cost of {v['stock_no']}", deal_id, v["cost_price"], "cost_of_sales", "vehicle_stock")
+    return {"deal_id": deal_id, "status": "delivered", "reg": reg, "invoice_no": inv}
 
 
-@tool("dms", "Request a new car from BMW: a factory order for a customer, or for stock. More than 3 stock "
-             "cars in one week needs the General Manager's approval. Once ordered, the car gets an on_order "
+@tool("dms", "Request a new car from BMW: a factory order for a customer, or for stock. Too many stock "
+             "cars in one week need the General Manager's approval. Once ordered, the car gets an on_order "
              "stock number and a deal can be written on it.", writes=True,
       model_code=Param("string", "BMW model code (see bmw_list_models)"),
       colour=Param("string", "Paint colour"),
       reason=Param("string", "customer or stock", enum=["customer", "stock"]),
       customer_id=Param("string", "Customer id when reason=customer", default=None))
 def dms_create_order_request(ctx, model_code, colour, reason, customer_id=None):
-    if reason == "customer" and not customer_id:
-        raise ToolError("a customer order needs the customer_id")
-    rid = ctx.next_id("order_requests", "request_id", "OR-")
-    status = "open"
-    out = {"request_id": rid}
-    if reason == "stock":
-        week_start = (ctx.now - dt.timedelta(days=ctx.now.weekday())).date()
-        n = ctx.scalar("SELECT count(*) FROM order_requests WHERE reason='stock' AND status <> 'cancelled' "
-                       "AND created_at >= ?", [week_start])
-        if n + 1 > rules.MAX_STOCK_ORDERS_PER_WEEK and ctx.actor != rules.GM:
-            status = "pending_approval"
-            out["approval_id"] = _request_approval(ctx, "stock_order", rid, rules.GM, None, None,
-                                                   f"stock order #{n + 1} this week: {model_code} {colour}")
-            out["message"] = f"this is stock order #{n + 1} this week; sent to {rules.GM} for approval"
-    ctx.db.execute("INSERT INTO order_requests VALUES (?,?,?,?,?,?,?,?,?,?)",
-                   [rid, model_code, colour, customer_id, reason, ctx.actor, status, None, None, ctx.now])
-    out["status"] = status
-    return out
+    if model_code not in MODELS:
+        raise ToolError(f"unknown model code {model_code}; known codes: {', '.join(MODELS)}")
+    if reason == "customer":
+        if not customer_id:
+            raise ToolError("a customer order needs the customer_id")
+        ctx.get("customers", customer_id)
+    monday = ctx.now.date() - dt.timedelta(days=ctx.now.weekday())
+    nth = 1 + ctx.scalar("SELECT count(*) FROM order_requests WHERE reason = 'stock' AND status <> 'cancelled' "
+                         "AND created_at >= ?", [monday])
+    needs_gm = reason == "stock" and nth > rules.limits()["stock_orders_per_week"] and ctx.actor != rules.GM
+    status = "pending_approval" if needs_gm else "open"
+    rid = ctx.create("order_requests", model_code=model_code, colour=colour, customer_id=customer_id, reason=reason,
+                     requested_by=ctx.actor, status=status, created_at=ctx.now)
+    if not needs_gm:
+        return {"request_id": rid, "status": status}
+    aid = request_approval(ctx, "stock_order", rid, rules.GM, f"stock order #{nth} this week: {model_code} {colour}")
+    return {"request_id": rid, "status": status, "approval_id": aid,
+            "message": f"this is stock order #{nth} this week; sent to {rules.GM} for approval"}
 
 
 @tool("dms", "List car order requests (what still needs ordering from BMW, or is on order).",
       status=Param("string", "Request status", default="open",
                    enum=["pending_approval", "open", "ordered", "cancelled", "any"]))
 def dms_list_order_requests(ctx, status="open"):
-    if status == "any":
-        return ctx.rows("SELECT * FROM order_requests ORDER BY created_at DESC LIMIT 50")
-    return ctx.rows("SELECT * FROM order_requests WHERE status = ? ORDER BY created_at DESC LIMIT 50", [status])
+    return ctx.find("SELECT * FROM order_requests", {"status = ?": None if status == "any" else status}, "created_at DESC")
 
 
 @tool("dms", "Record the BMW portal order number against an order request; creates the on-order stock record.",
@@ -259,21 +249,18 @@ def dms_list_order_requests(ctx, status="open"):
       model=Param("string", "Model name as shown by the portal"),
       list_price=Param("number", "Retail list price GBP"), cost_price=Param("number", "Dealer cost GBP"))
 def dms_link_bmw_order(ctx, request_id, bmw_order_no, model, list_price, cost_price):
-    r = ctx.row("SELECT * FROM order_requests WHERE request_id = ?", [request_id])
-    if not r:
-        raise ToolError(f"no order request {request_id}")
+    r = ctx.get("order_requests", request_id)
     if r["status"] != "open":
         raise ToolError(f"{request_id} is {r['status']}; only open requests can be ordered")
-    sno = ctx.next_id("vehicles", "stock_no", "S-", 4)
-    fuel = ("electric" if model.lower().startswith("i") or " i" in model.lower()
-            else "hybrid" if model.lower().rstrip().endswith("e") else "petrol")
-    ctx.db.execute("INSERT INTO vehicles VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                   [sno, None, r["model_code"], model, model.split()[0], fuel, r["colour"], ctx.now.year, 0,
-                    "new", "on_order", list_price, cost_price, bmw_order_no, None, False, None])
+    if used := ctx.scalar("SELECT stock_no FROM vehicles WHERE bmw_order_no = ?", [bmw_order_no]):
+        raise ToolError(f"{bmw_order_no} is already linked to {used}")
+    _, series, name, fuel, *_ = MODELS[r["model_code"]]
+    stock_no = ctx.create("vehicles", model_code=r["model_code"], model=name, series=series, fuel=fuel, colour=r["colour"],
+                          year=ctx.now.year, mileage=0, condition="new", status="on_order", list_price=list_price,
+                          cost_price=cost_price, bmw_order_no=bmw_order_no, pdi_done=False)
     # a customer's factory order is spoken for; the consultant writes the deal on this stock number
-    ctx.db.execute("UPDATE order_requests SET status='ordered', bmw_order_no=?, stock_no=? WHERE request_id=?",
-                   [bmw_order_no, sno, request_id])
-    return {"request_id": request_id, "stock_no": sno, "bmw_order_no": bmw_order_no}
+    ctx.update("order_requests", request_id, status="ordered", bmw_order_no=bmw_order_no, stock_no=stock_no)
+    return {"request_id": request_id, "stock_no": stock_no, "bmw_order_no": bmw_order_no}
 
 
 @tool("dms", "Cars ordered from BMW that have not arrived yet (on order, in transit, or sold before arrival), "
@@ -287,19 +274,41 @@ def dms_list_inbound(ctx):
 @tool("dms", "Book a delivered car into stock when it arrives from BMW.", writes=True,
       stock_no=Param("string", "Stock number"), vin=Param("string", "VIN from the delivery note"))
 def dms_mark_vehicle_arrived(ctx, stock_no, vin):
-    v = ctx.row("SELECT * FROM vehicles WHERE stock_no = ?", [stock_no])
-    if not v:
-        raise ToolError(f"no vehicle {stock_no}")
+    v = ctx.get("vehicles", stock_no)
     if v["arrived_at"]:
         raise ToolError(f"{stock_no} already arrived on {v['arrived_at']}")
-    sold = ctx.scalar("SELECT count(*) FROM deals WHERE stock_no=? AND status IN ('signed','approved')", [stock_no])
-    ctx.db.execute("UPDATE vehicles SET vin=?, arrived_at=?, status=? WHERE stock_no=?",
-                   [vin, ctx.now, "sold" if sold else "in_stock", stock_no])
-    return {"stock_no": stock_no, "status": "sold" if sold else "in_stock", "next": "workshop PDI before handover"}
+    deal = _active_deal(ctx, stock_no)
+    status = "in_stock" if not deal else "sold" if deal["status"] == "signed" else "reserved"
+    ctx.update("vehicles", stock_no, vin=vin, arrived_at=ctx.now, status=status)
+    post(ctx, f"BMW car invoice {v['bmw_order_no']}", v["bmw_order_no"], v["cost_price"], "vehicle_stock", "bmw_payables")
+    return {"stock_no": stock_no, "status": status, "next": "workshop PDI before handover"}
 
 
-def _request_approval(ctx, kind, ref_id, approver, amount, pct, reason):
-    aid = ctx.next_id("approvals", "approval_id", "AP-")
-    ctx.db.execute("INSERT INTO approvals VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                   [aid, kind, ref_id, ctx.actor, approver, amount, pct, reason, "pending", ctx.now, None, None])
-    return aid
+# ---------------------------------------------------------------- helpers
+
+MODELS = {m[0]: m for m in catalog.MODELS}
+
+
+def request_approval(ctx, kind, ref_id, approver, reason, amount=None, pct=None):
+    """Ask a manager. The workshop uses it too (goodwill, warranty)."""
+    if ctx.scalar("SELECT count(*) FROM approvals WHERE kind = ? AND ref_id = ? AND status = 'pending'", [kind, ref_id]):
+        raise ToolError(f"a {kind} request for {ref_id} is already waiting for a decision")
+    return ctx.create("approvals", kind=kind, ref_id=ref_id, requested_by=ctx.actor, approver=approver, amount=amount,
+                      pct=pct, reason=reason, status="pending", requested_at=ctx.now)
+
+
+def _close_requests(ctx, deal_id, note):
+    ctx.db.execute("UPDATE approvals SET status = 'rejected', decided_at = ?, decision_note = ? "
+                   "WHERE kind = 'discount' AND ref_id = ? AND status = 'pending'", [ctx.now, note, deal_id])
+
+
+def _active_deal(ctx, stock_no):
+    return ctx.row("SELECT deal_id, status, customer_id, salesperson FROM deals WHERE stock_no = ? "
+                   "AND status <> 'cancelled' ORDER BY created_at DESC LIMIT 1", [stock_no])
+
+
+def _new_plate(vin, now):
+    """A UK plate for a car registered today: the age code is the year, plus 50 from September."""
+    age = now.year % 100 + (50 if now.month >= 9 else 0) - (0 if now.month >= 3 else 1 - 50)
+    letters = [chr(65 + b % 26) for b in hashlib.sha256(vin.encode()).digest()[:4]]
+    return f"R{letters[0]}{age:02d} {''.join(letters[1:])}"

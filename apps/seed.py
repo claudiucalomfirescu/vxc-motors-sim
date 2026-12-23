@@ -22,8 +22,9 @@ from pathlib import Path
 
 import duckdb
 
-from apps import catalog, rules, schema
-from apps.bmw_portal import DEALER_NO, car_order_timeline, car_status, parts_eta, vin_for
+from apps import catalog, rules, scenario_today, schema
+from apps.bmw_portal import (DEALER_NO, DECISION_DAYS, car_order_timeline, car_status, fixed_claim_rule, parts_eta,
+                             vin_for)
 from apps.common import DATA, DB_FILES, personas
 
 SEED = 2026
@@ -367,7 +368,7 @@ class Seeder:
             trade_car = (self.r.choices([m[0] for m in catalog.MODELS], catalog.MODEL_WEIGHTS)[0],
                          self.r.randint(2018, 2023))
             trade = self.used_value(*trade_car, when)
-        approver = rules.discount_approver(pct) if sales != "daniel-reed" else (rules.GM if pct > 8 else None)
+        approver = rules.discount_approver(sales, pct, rules.DEFAULTS)
         if approver:
             reason = self.r.choice(["matching a competitor quote", "loyal customer, third BMW", "end of quarter target",
                                     "aged stock", "part-exchange is lower than expected", "fleet referral"])
@@ -435,7 +436,7 @@ class Seeder:
         for i in range(n):
             code = self.r.choices([m[0] for m in catalog.MODELS], catalog.MODEL_WEIGHTS)[0]
             req = self.nid("OR-")
-            if i >= rules.MAX_STOCK_ORDERS_PER_WEEK:
+            if i >= rules.DEFAULTS["stock_orders_per_week"]:
                 self.approval("stock_order", req, "daniel-reed", rules.GM, when, reason="plate-change demand")
             v = self.car_order(code, "stock", "daniel-reed", when + dt.timedelta(hours=2), req)
             self.add("order_requests", request_id=req, model_code=code, colour=v["colour"], customer_id=None,
@@ -589,7 +590,7 @@ class Seeder:
                          method="bank_transfer" if late else "card")
             if self.r.random() < 0.02:
                 amt = self.r.choice([80, 150, 250, 400, 650])
-                appr = rules.goodwill_approver(amt)
+                appr = rules.goodwill_approver(amt, rules.DEFAULTS)
                 self.approval("goodwill", jno, advisor, appr, closed - dt.timedelta(hours=1), amount=amt,
                               reason="repeat visit for the same fault")
 
@@ -600,15 +601,15 @@ class Seeder:
                      description=f"{desc} [dealer approval {aid}]", labour_hours=hours, parts_amount=max(parts_amount, 0),
                      amount=amount, submitted_by=self.portal_user(who), submitted_at=when, status="submitted",
                      decided_at=None, decision_note=None)
-        if when + dt.timedelta(days=3) <= self.end:
-            ok = amount <= 2500 and int(hashlib.md5(no.encode()).hexdigest(), 16) % 10 != 0
-            c.update(status="approved" if ok else "rejected", decided_at=when + dt.timedelta(days=3),
-                     decision_note="approved as claimed" if ok else "insufficient diagnostic evidence; resubmit with fault codes")
-            if ok:
-                d = (when + dt.timedelta(days=3)).date()
+        decided = when + dt.timedelta(days=DECISION_DAYS)
+        if decided <= self.end:
+            status, note = fixed_claim_rule(no, amount)
+            c.update(status=status, decided_at=decided, decision_note=note)
+            if status == "approved":
+                d = decided.date()
                 self.ledger(d, "warranty_receivable", f"BMW warranty {no}", amount, 0, no)
                 self.ledger(d, "sales_service", f"BMW warranty {no}", 0, amount, no)
-                if when + dt.timedelta(days=17) <= self.end:
+                if decided + dt.timedelta(days=14) <= self.end:
                     c["status"] = "paid"
                     pd = d + dt.timedelta(days=14)
                     self.ledger(pd, "bank", f"BMW warranty payment {no}", amount, 0, no)
@@ -699,12 +700,10 @@ class Seeder:
         for rv in self.t[("bmw_portal", "recall_vins")]:
             if rv["completed_at"] == "booked":
                 rv["completed_at"] = None
-        self.this_morning()
+        scenario_today.build(self)      # the open work waiting this morning
+        for cv in self.cvs:
+            self.add("warranty_register", "bmw_portal", vin=cv["vin"], model=cv["model"], warranty_until=cv["warranty_until"])
 
-    # ------------------------------------------------------------------ open work for today
-    def this_morning(self):
-        from apps import scenario_today
-        scenario_today.build(self)
 
 
 RECALL_ISSUED = {c: dt.date.fromisoformat(d) for c, _, _, _, _, d in catalog.RECALLS}

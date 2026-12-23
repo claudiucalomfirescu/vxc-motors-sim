@@ -7,9 +7,10 @@ OpenAI-compatible tool-calling agent can use. Tools are registered with the @too
           query=Param("string", "free text"), limit=Param("integer", "max rows", default=10))
     def crm_search_customers(ctx, query, limit=10): ...
 
-`ctx` (a Context) says who is calling (`ctx.actor`, a persona id), gives a DuckDB cursor
-(`ctx.db`) and the current time (`ctx.now`). A tool returns any JSON-serialisable value, or
-raises ToolError for a business-rule refusal the agent should read and react to.
+`ctx` (a Context) says who is calling (`ctx.actor`, a persona id), what time it is (`ctx.now`) and
+gives access to the system's database (`ctx.rows`, `ctx.get`, `ctx.create`, `ctx.update`, ...). A tool
+returns any JSON-serialisable value, or raises ToolError for a business-rule refusal the agent should
+read and react to. `call()` has already checked access and the arguments (names, types, enums).
 """
 from __future__ import annotations
 
@@ -17,8 +18,10 @@ import datetime as dt
 import decimal
 import inspect
 import json
+import math
 import os
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -32,6 +35,25 @@ DB_FILES = {"internal": "vxc.duckdb", "bmw_portal": "bmw_portal.duckdb"}
 # Internal systems share one company database; the BMW portal is "external" and keeps its own.
 SYSTEM_DB = {"crm": "internal", "dms": "internal", "workshop": "internal", "parts": "internal",
              "finance": "internal", "mail": "internal", "chat": "internal", "bmw_portal": "bmw_portal"}
+
+# table -> (key column, id prefix, digits, what an agent calls it). ctx.create() makes the next id.
+KEYS = {
+    "customers": ("customer_id", "C-", 5, "customer"), "leads": ("lead_id", "L-", 5, "lead"),
+    "test_drives": ("test_drive_id", "TD-", 5, "test drive"), "activities": ("activity_id", "A-", 6, "activity"),
+    "vehicles": ("stock_no", "S-", 4, "vehicle"), "deals": ("deal_id", "D-", 5, "deal"),
+    "approvals": ("approval_id", "AP-", 5, "approval"), "order_requests": ("request_id", "OR-", 5, "order request"),
+    "invoices": ("invoice_no", "INV-", 5, "invoice"), "bookings": ("booking_id", "BK-", 5, "booking"),
+    "job_cards": ("job_no", "J-", 5, "job card"), "job_lines": ("line_id", "JL-", 6, "job line"),
+    "time_entries": ("entry_id", "T-", 6, "time entry"), "parts": ("part_no", "", 0, "part"),
+    "parts_requests": ("request_id", "PR-", 5, "parts request"),
+    "parts_movements": ("movement_id", "M-", 6, "movement"), "ledger": ("entry_id", "GL-", 7, "ledger entry"),
+    "messages": ("msg_id", "MSG-", 6, "message"), "chat_messages": ("chat_id", "CH-", 5, "chat message"),
+    "models": ("model_code", "", 0, "model code"), "car_orders": ("order_no", "BMW-CO-", 6, "car order"),
+    "parts_catalog": ("part_no", "", 0, "BMW part"), "parts_orders": ("order_no", "BMW-PO-", 6, "parts order"),
+    "warranty_claims": ("claim_no", "BMW-WC-", 6, "warranty claim"),
+    "goodwill_requests": ("request_no", "BMW-GW-", 5, "goodwill request"),
+    "tech_cases": ("case_no", "BMW-TC-", 5, "technical case"),
+}
 
 # People outside the company (customers, BMW staff, a recruiter) are agents too. They have an email
 # address and nothing else: actor id "ext:<email>", and only these mail tools.
@@ -117,10 +139,11 @@ class Context:
     db: Any                     # duckdb cursor for the system's database
     now: dt.datetime = field(default_factory=now)
     persona: dict = field(default_factory=dict)
-    prepared: Any = None
+    prepared: Any = None        # what the tool's `prepare` step returned
 
-    def rows(self, sql: str, params: list | tuple = ()) -> list[dict]:
-        cur = self.db.execute(sql, list(params))
+    # ---- read
+    def rows(self, sql: str, params: list | tuple | dict = ()) -> list[dict]:
+        cur = self.db.execute(sql, params if isinstance(params, dict) else list(params))
         cols = [d[0] for d in cur.description]
         return [jsonable(dict(zip(cols, r))) for r in cur.fetchall()]
 
@@ -132,18 +155,51 @@ class Context:
         r = self.db.execute(sql, list(params)).fetchone()
         return r[0] if r else None
 
-    def next_id(self, table: str, col: str, prefix: str, width: int = 5) -> str:
-        """Next sequential id like 'L-00042' for a VARCHAR key column."""
+    def find(self, sql: str, filters: dict[str, Any], order: str, limit: int = 50) -> list[dict]:
+        """Rows matching every filter that has a value: {"status = ?": status, "fuel = ?": None} -> status only."""
+        used = {cond: v for cond, v in filters.items() if v is not None}
+        where = " AND ".join(f"({c})" for c in used) or "TRUE"
+        params = [v for cond, v in used.items() for _ in range(cond.count("?"))]
+        return self.rows(f"{sql} WHERE {where} ORDER BY {order} LIMIT ?", [*params, max(1, limit)])
+
+    def get(self, table: str, key: str) -> dict:
+        """One row by its id, or a ToolError the agent can understand."""
+        col, *_, label = KEYS[table]
+        r = self.row(f"SELECT * FROM {table} WHERE {col} = ?", [key])
+        if not r:
+            raise ToolError(f"no {label} {key}")
+        return r
+
+    # ---- write
+    def next_id(self, table: str, prefix: str | None = None) -> str:
+        """Next sequential id like 'L-00042'."""
+        col, default_prefix, width, _ = KEYS[table]
+        prefix = prefix or default_prefix
         n = self.scalar(f"SELECT max(CAST(substr({col}, {len(prefix) + 1}) AS INTEGER)) FROM {table} "
                         f"WHERE {col} LIKE ?", [prefix + "%"]) or 0
         return f"{prefix}{n + 1:0{width}d}"
+
+    def create(self, table: str, **row) -> str:
+        """Insert a row by column name and return its id (the next free one, unless the row brings its own)."""
+        col = KEYS[table][0]
+        row = {col: row.get(col) or self.next_id(table), **{k: v for k, v in row.items() if k != col}}
+        self.insert(table, **row)
+        return row[col]
+
+    def insert(self, table: str, **row):
+        self.db.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+                        list(row.values()))
+
+    def update(self, table: str, key: str, **cols):
+        self.db.execute(f"UPDATE {table} SET {', '.join(f'{c} = ?' for c in cols)} WHERE {KEYS[table][0]} = ?",
+                        [*cols.values(), key])
 
 
 class Store:
     """One DuckDB connection per database per process, serialised with a lock.
 
     DuckDB allows one writing process per file, so in a multi-agent run either all agents share
-    this process (threads), or they call systems/server.py over HTTP.
+    this process (threads), or they call apps/server.py over HTTP.
     """
     _instances: dict[str, "Store"] = {}
     _lock = threading.Lock()
@@ -164,6 +220,24 @@ class Store:
             if s is None or s.path != DATA / DB_FILES[name]:
                 s = cls._instances[name] = Store(name)
             return s
+
+    @contextmanager
+    def context(self, actor: str, write: bool = False, **kw):
+        """The database, locked, as a Context. With write=True everything inside is one transaction."""
+        with self.lock:
+            cur = self.con.cursor()
+            try:
+                if write:
+                    cur.execute("BEGIN")
+                yield Context(actor=actor, db=cur, **kw)
+                if write:
+                    cur.execute("COMMIT")
+            except BaseException:
+                if write:
+                    cur.execute("ROLLBACK")
+                raise
+            finally:
+                cur.close()
 
     @classmethod
     def close_all(cls):
@@ -196,6 +270,15 @@ def persona_by_email(email: str) -> dict | None:
     return next((p for p in personas().values() if p.get("email") == email), None)
 
 
+def staff_id_for(who: str) -> str | None:
+    """A colleague's id from their id, email or full name (agents use all three)."""
+    who = (who or "").strip().lower()
+    for pid, p in personas().items():
+        if who in (pid, p["email"].lower(), p["name"].lower(), p["name"].lower().replace(" ", "-")):
+            return pid
+    return None
+
+
 def external_actor(email: str) -> str:
     return EXTERNAL_PREFIX + email.strip().lower()
 
@@ -210,67 +293,78 @@ def profile(actor: str) -> dict | None:
     return personas().get(actor)
 
 
-def call(actor: str, name: str, args: dict | None = None) -> Any:
-    """Run one tool as `actor`, enforce system access, write the audit row. Returns jsonable data.
+def allowed(p: dict, t: Tool) -> bool:
+    return t.system in p.get("systems", []) and (not p.get("external") or t.name in EXTERNAL_TOOLS)
 
-    Raises ToolError on refusals (also audited)."""
-    args = dict(args or {})
-    t = REGISTRY.get(name)
-    if t is None:
-        raise ToolError(f"unknown tool {name}")
+
+def specs_for(actor: str, service: str | None = None) -> list[dict]:
+    """The tools `actor` may use (OpenAI format), optionally only those hosted by one service."""
     p = profile(actor)
     if p is None:
+        raise KeyError(f"unknown user {actor}")
+    return [t.spec() for t in REGISTRY.values() if allowed(p, t) and service in (None, SYSTEM_DB[t.system])]
+
+
+_CASTS = {"integer": lambda v: int(float(v)), "number": float, "string": str,
+          "boolean": lambda v: v if isinstance(v, bool) else {"true": True, "false": False}[str(v).lower()],
+          "array": lambda v: json.loads(v) if isinstance(v, str) else list(v)}
+
+
+def clean_args(t: Tool, args: dict) -> dict:
+    """Check the arguments a model wrote against the tool's spec. Models send "5" for 5 and null for "not given"."""
+    if unknown := set(args) - set(t.params):
+        raise ToolError(f"unknown argument(s) {sorted(unknown)} for {t.name}")
+    out, missing = {}, []
+    for k, prm in t.params.items():
+        v = args.get(k)
+        if v is None or (v == "" and prm.type != "string") or (v == "" and prm.enum):
+            if prm.default is inspect.Parameter.empty:
+                missing.append(k)
+            continue
+        try:
+            out[k] = _CASTS[prm.type](v)
+        except (ValueError, TypeError, KeyError):
+            raise ToolError(f"{k} must be a valid {prm.type}, got {v!r}") from None
+        if prm.enum and out[k] not in prm.enum:
+            raise ToolError(f"{k} must be one of {', '.join(prm.enum)}; got {v!r}")
+        if prm.type in ("number", "integer") and not math.isfinite(out[k]):
+            raise ToolError(f"{k} must be a finite number")
+    if missing:
+        raise ToolError(f"missing argument(s) {missing} for {t.name}")
+    return out
+
+
+def call(actor: str, name: str, args: dict | None = None) -> Any:
+    """Run one tool as `actor`: check access and arguments, run it in a transaction, write the audit row.
+
+    Returns JSON-ready data. Raises ToolError on refusals (also audited)."""
+    args = dict(args or {})
+    t, p = REGISTRY.get(name), profile(actor)
+    if t is None:
+        raise ToolError(f"unknown tool {name}")
+    if p is None:
         raise ToolError(f"unknown user {actor}")
-    prepared, prep_err = None, None
-    if t.prepare and t.system in p.get("systems", []) and not p.get("external"):
-        try:
-            prepared = t.prepare(actor, args)
-        except ToolError as e:
-            prep_err = str(e)
     store = Store.get(SYSTEM_DB[t.system])
-    with store.lock:
-        cur = store.con.cursor()
-        ctx = Context(actor=actor, db=cur, persona=p, prepared=prepared)
-        ok, err, result = True, None, None
-        try:
-            if prep_err:
-                raise ToolError(prep_err)
-            if t.system not in p.get("systems", []):
-                raise ToolError(f"access denied: {p['name']} has no {t.system} account")
-            if p.get("external") and name not in EXTERNAL_TOOLS:
-                raise ToolError(f"access denied: {name} is an internal VXC Motors tool")
-            unknown = set(args) - set(t.params)
-            if unknown:
-                raise ToolError(f"unknown argument(s) {sorted(unknown)} for {name}")
-            missing = [k for k, prm in t.params.items() if prm.default is inspect.Parameter.empty and k not in args]
-            if missing:
-                raise ToolError(f"missing argument(s) {missing} for {name}")
-            if t.writes:
-                cur.execute("BEGIN")
-            try:
-                result = jsonable(t.fn(ctx, **args))
-                if t.writes:
-                    cur.execute("COMMIT")
-            except Exception:
-                if t.writes:
-                    cur.execute("ROLLBACK")
-                raise
-        except ToolError as e:
-            ok, err = False, str(e)
-        except (duckdb.Error, TypeError, ValueError, KeyError) as e:
-            ok, err = False, f"{type(e).__name__}: {e}"
-        _audit(cur, ctx, t, args, ok, err, result)
-        cur.close()
-    if not ok:
+    result, err = None, None
+    try:
+        if not allowed(p, t):
+            raise ToolError(f"access denied: {name} is an internal VXC Motors tool" if p.get("external")
+                            else f"access denied: {p['name']} has no {t.system} account")
+        clean = clean_args(t, args)
+        prepared = t.prepare(actor, clean) if t.prepare else None      # may be slow: not under the lock
+        with store.context(actor, write=t.writes, persona=p, prepared=prepared) as ctx:
+            result = jsonable(t.fn(ctx, **clean))
+    except ToolError as e:
+        err = str(e)
+    except Exception as e:  # noqa: BLE001  (a bad date or id must reach the agent as text, not crash the service)
+        err = f"{type(e).__name__}: {e}"
+    with store.context(actor) as ctx:
+        ctx.insert("portal_access_log" if t.system == "bmw_portal" else "audit_log",
+                   occurred_at=ctx.now, actor=actor, system=t.system, tool=name, args=json.dumps(args, default=str),
+                   ok=err is None, result_summary=err or json.dumps(result, default=str)[:300])
+    if err is not None:
         raise ToolError(err)
     return result
-
-
-def _audit(cur, ctx, t, args, ok, err, result):
-    table = "portal_access_log" if t.system == "bmw_portal" else "audit_log"
-    summary = err if not ok else json.dumps(result, default=str)[:300]
-    cur.execute(f"INSERT INTO {table} (occurred_at, actor, system, tool, args, ok, result_summary) VALUES (?,?,?,?,?,?,?)",
-                [ctx.now, ctx.actor, t.system, t.name, json.dumps(args, default=str), ok, summary])
 
 
 def call_json(actor: str, name: str, args: dict | None = None) -> str:
