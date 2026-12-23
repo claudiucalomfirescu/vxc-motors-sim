@@ -158,6 +158,7 @@ def main():
         return print_plan(dates, a)
 
     policy = load_policy(a.policy)
+    check_ports()
     prepare_folder()
     os.environ.update(VXC_NOW=f"{day.DATE}T07:45:00", VXC_RULES=json.dumps(policy["rules"]),
                       FIREWALL="on" if policy["firewall"] else "off",
@@ -201,6 +202,17 @@ def _sigterm(*_):
     raise KeyboardInterrupt   # `timeout` / kill: stop like Ctrl-C, so summary.json is still written
 
 
+def check_ports():
+    """Refuse to start while another run is up, before anything of it is touched."""
+    from llm import BASE_URL, proxy_up
+    for url in services().values():
+        if _answers(url):
+            raise SystemExit(f"something already answers on {url}; stop it, or set VXC_INTERNAL_URL / VXC_PORTAL_URL")
+    if proxy_up():
+        raise SystemExit(f"a proxy already runs on {BASE_URL}; stop it, or set PROXY_PORT and LLM_BASE_URL "
+                         "(its log would not be in this run)")
+
+
 def prepare_folder():
     """An empty run folder and applications reset to the first morning."""
     if os.path.isdir(OUT) and os.listdir(OUT):
@@ -219,13 +231,7 @@ def prepare_folder():
 def start_services(processes):
     """The applications and the proxy, each in its own process, like real services. Started ones are added
     to `processes`."""
-    from llm import BASE_URL, proxy_up, start_proxy
-    for url in services().values():
-        if _answers(url):
-            raise SystemExit(f"something already answers on {url}; stop it, or set VXC_INTERNAL_URL / VXC_PORTAL_URL")
-    if proxy_up():
-        raise SystemExit(f"a proxy already runs on {BASE_URL}; stop it, or set PROXY_PORT and LLM_BASE_URL "
-                         "(its log would not be in this run)")
+    from llm import start_proxy
     with open(os.path.join(OUT, "apps.log"), "a") as log:
         processes.append(subprocess.Popen([sys.executable, "-m", "apps.server"], cwd=ROOT, stdout=log,
                                           stderr=subprocess.STDOUT))
