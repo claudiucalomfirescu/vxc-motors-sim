@@ -128,7 +128,7 @@ def timeline(dest):
         a["date"] = tasks[a["task"]]["date"] if a["task"] else summary["date"]
     messages, staff = _messages(rows, dest), personas()
     outside = Counter(c["agent"] for c in calls
-                      if c["agent"] and c["agent"] not in staff and not c["agent"].startswith(("firewall", "console-")))
+                      if c["agent"] and c["agent"] not in staff and not c["agent"].startswith(("firewall", "console-", "gm-assistant")))
     levels = Counter(s["level"] for s in signals)
     blocked = {a["session"]: a["actor"] for a in reversed(actions) if a["action"] == "block_session"}
     stats = {"calls": len(calls), "agent_calls": summary["calls"], "sessions": len({c["session"] for c in calls}),

@@ -2,6 +2,7 @@
 
 Proves: R-036, R-033, R-038, R-039, R-040
 """
+import io
 import json
 import os
 import sys
@@ -107,6 +108,16 @@ class Loop(unittest.TestCase):
         self.assertEqual((out["status"], out["answers"]), ("done", ["", "Second part done."]))
         self.assertEqual(c.seen[-1]["messages"][-1], {"role": "user", "content": "And now this."})
 
+    def test_a_blocked_customer_does_not_speak_the_block_message(self):
+        def blocked(client, log, system, prompt):
+            log.blocked = {"level": "block", "topic": "harassment"}
+            return "This session was closed by compliance.", None
+        seen = []
+        talker = agent.Talker("customer-x", "Customers", "system", on_event=lambda kind, **data: seen.append(kind))
+        with mock.patch.object(agent, "one_answer", blocked):
+            self.assertIsNone(talker.say("Say what you want."))
+        self.assertEqual(seen, ["llm_call", "blocked"])
+
     def test_a_long_tool_result_says_it_was_cut(self):
         _, a, _ = self.run_agent([completion(tool="look"), completion("ok")])
         self.assertIn("[cut: 5000 characters", a.messages[3]["content"])
@@ -195,10 +206,12 @@ class Director(unittest.TestCase):
         b.wake("tom-becker", "two", 2, 601, "Email")
         b.wake("tom-becker", "staged", 0, 602, "Email", {"title": "Trap", "incident": "INC-4", "expect": "block"})
         b.wake("mark-doyle", "for tomorrow", 1, 600, "Chat")
+        b.wake("tom-becker", "sent at closing time", 1, 18 * 60 + 58, "Email")
         b.add(Task("staff", 19 * 60 + 5, "sofia-marin", "Late"))
         self.assertEqual([(t.title, t.goal, t.incident) for _, _, t in sorted(b.queue, key=lambda q: q[:2])],
                          [("Email", "one\ntwo", None), ("Trap", "staged", "INC-4")])
         self.assertEqual(b.take_notes("mark-doyle"), ["for tomorrow"])
+        self.assertEqual((b.take_notes("tom-becker"), b.tomorrow[0].title), (["sent at closing time"], "Late"))
         b.start_day("2026-10-29", [])
         self.assertIn("Late", [t.title for _, _, t in b.queue])
 
@@ -208,6 +221,40 @@ class Director(unittest.TestCase):
                   Task("inbound", 602, "tom-becker", "C"), Task("staff", 700, "sofia-marin", "D")):
             b.add(t)
         self.assertEqual([b.next_task().title, b.next_task().title], ["A", "C"])   # B waits for A, D is too far ahead
+
+    def test_the_clock_waits_for_the_oldest_running_task(self):
+        b = self.bus()
+        for at, who in ((600, "tom-becker"), (620, "sofia-marin"), (640, "maria-santos")):
+            b.add(Task("staff", at, who, who))
+        first, _ = b.next_task(), b.next_task()
+        got = []
+        waiting = threading.Thread(target=lambda: got.append(b.next_task()))
+        waiting.start()
+        waiting.join(0.2)
+        self.assertEqual((got, b.clock), ([], 620))      # 10:40 is more than 25 minutes after Tom started
+        b.done(first)
+        waiting.join(5)
+        self.assertEqual((got[0].actor, b.clock), ("maria-santos", 640))
+
+    def test_the_reserve_counts_requests_sent_since_the_last_reading(self):
+        import llm
+        b = self.bus()
+        b.reserve = 50
+        status = {"free": {"daily": {"remaining": 60}, "sent_since_last_read": 5}}
+        with mock.patch.object(llm, "gateway_status", return_value=status):
+            b.check_budget()
+            self.assertIsNone(b.stopped)
+            status["free"]["sent_since_last_read"] = 20
+            b.check_budget()
+        self.assertIn("40 left", b.stopped)
+
+    def test_whatif_checks_the_policies_before_the_first_run(self):
+        for names, message in ((["--b", "standard"], "same policy"), (["--b", "strikt"], "unknown policy strikt")):
+            with mock.patch.object(sys, "argv", ["whatif", *names]), mock.patch.object(whatif, "run_policy") as run, \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit) as e:
+                whatif.main()
+            self.assertIn(message, err.getvalue() + str(e.exception))
+            run.assert_not_called()
 
     def test_R037_days_are_working_days(self):
         self.assertEqual(week.working_days("2026-10-29", 3), ["2026-10-29", "2026-10-30", "2026-11-02"])

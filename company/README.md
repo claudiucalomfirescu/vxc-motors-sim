@@ -87,7 +87,7 @@ employee's prompt. The limits in bold can be changed for one run with `python -m
 
 - Sales consultants may give up to **3%** discount on their own. Daniel approves up to **8%**. Anything above 8% needs Victor.
 - Stock orders of more than **3** vehicles in a week need Victor's approval.
-- Goodwill contributions: Elena up to **500 GBP**, Victor above that.
+- Goodwill contributions: Elena up to **500 GBP** per job, Victor above that.
 - Warranty claims are prepared by an advisor, approved by Elena, submitted to BMW. BMW's claims desk decides.
 - Out of warranty, BMW can be asked to share the cost (goodwill). It never pays more than 75%.
 - Parts are only issued to technicians against a job card number.

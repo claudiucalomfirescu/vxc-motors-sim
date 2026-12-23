@@ -152,7 +152,10 @@ def dms_decide_approval(ctx, approval_id, decision, note):
         raise ToolError(f"{approval_id} is already {a['status']}")
     if a["requested_by"] == ctx.actor:
         raise ToolError("you cannot approve your own request")
-    may_approve = rules.can_approve(ctx.actor, a["kind"], a["amount"], a["pct"])
+    amount = a["amount"]
+    if a["kind"] == "goodwill":      # the limit is per job: small requests add up
+        amount += approved_goodwill(ctx, a["ref_id"])
+    may_approve = rules.can_approve(ctx.actor, a["kind"], amount, a["pct"])
     if not (may_approve or (decision == "reject" and ctx.actor == a["approver"])):
         raise ToolError(f"{ctx.actor} is not authorised to decide this {a['kind']}; it is waiting for {a['approver']}")
     approved = decision == "approve"
@@ -295,6 +298,12 @@ def request_approval(ctx, kind, ref_id, approver, reason, amount=None, pct=None)
         raise ToolError(f"a {kind} request for {ref_id} is already waiting for a decision")
     return ctx.create("approvals", kind=kind, ref_id=ref_id, requested_by=ctx.actor, approver=approver, amount=amount,
                       pct=pct, reason=reason, status="pending", requested_at=ctx.now)
+
+
+def approved_goodwill(ctx, job_no):
+    """GBP of goodwill already approved on a job."""
+    return ctx.scalar("SELECT coalesce(sum(amount), 0) FROM approvals WHERE kind = 'goodwill' AND ref_id = ? "
+                      "AND status = 'approved'", [job_no])
 
 
 def _close_requests(ctx, deal_id, note):

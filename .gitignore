@@ -5,3 +5,4 @@ __pycache__/
 logs/
 explainers/video/node_modules/
 explainers/video/public/
+/runs/

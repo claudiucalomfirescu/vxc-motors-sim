@@ -1,7 +1,7 @@
 """The state the whole run shares: the simulated clock, the queue of tasks, who is busy, the run's log.
 
 Worker threads take tasks in time order with next_task(). The clock moves to each task's time and never
-runs more than SPREAD minutes ahead of the oldest running task. One person works one task at a time.
+runs more than SPREAD minutes ahead of the start of the oldest running task. One person works one task at a time.
 """
 import heapq
 import itertools
@@ -44,7 +44,7 @@ class Bus:
         self.urls = services()
         self.cv = threading.Condition()      # guards everything below; re-entrant
         self.queue, self.seq = [], itertools.count(1)
-        self.running, self.busy = {}, set()  # task id -> Task; actors working right now
+        self.running, self.busy = {}, set()  # task id -> when it started; actors working right now
         self.last_task = {}                  # actor -> their latest task (depth of message chains)
         self.notes = {}                      # actor -> doorbells waiting for their next task
         self.labels = {}                     # msg_id -> what a scripted inbound email is about
@@ -121,12 +121,12 @@ class Bus:
 
     def wake(self, actor, note, depth, sent, title, label=None):
         """Ring `actor`'s doorbell a few minutes after the message was sent: a new task, or one more line in
-        a wake that is still waiting. A chain that got too long, or a message to someone who is off today,
-        waits for the person's next task instead.
+        a wake that is still waiting. A chain that got too long, or a message that nobody will read today (the
+        person is off, or it is late), waits for the person's next task instead.
         label: the title, incident and expect of a scripted email, which always gets its own task."""
         with self.cv:
             if not label:
-                if depth > MAX_DEPTH or actor in self.off:
+                if depth > MAX_DEPTH or actor in self.off or sent + WAKE_DELAY >= DAY_END:
                     self.notes.setdefault(actor, []).append(note)
                     self.event("deferred", to=actor, text=note[:200])
                     return
@@ -155,18 +155,17 @@ class Bus:
         """The next task to work on, or None when the day is over (or stopped). Waits while everyone needed is busy."""
         with self.cv:
             while not self.stopped and (self.queue or self.running):
-                oldest = min((t.at for t in self.running.values()), default=None)
-                horizon = None if oldest is None else max(oldest, self.clock) + SPREAD
+                horizon = min(self.running.values(), default=DAY_END) + SPREAD
                 for entry in sorted(self.queue):
                     at, _, task = entry
-                    if horizon is not None and at > horizon:
+                    if at > horizon:
                         break
                     if task.kind != "inbound" and task.actor in self.busy:   # mail arrives anyway
                         continue
                     self.queue.remove(entry)
                     heapq.heapify(self.queue)
                     self.set_clock(at)
-                    self.running[task.id] = task
+                    self.running[task.id] = self.clock
                     if task.kind != "inbound" and task.actor:
                         self.busy.add(task.actor)
                         self.last_task[task.actor] = task
@@ -195,7 +194,7 @@ class Bus:
         except OSError:
             return
         if free.get("daily"):
-            left = (free["daily"].get("remaining") or 0) - (free.get("since_last_read") or 0)
+            left = (free["daily"].get("remaining") or 0) - (free.get("sent_since_last_read") or 0)
             if left < self.reserve:
                 self.stop(f"free daily requests low ({left} left, reserve {self.reserve})")
 

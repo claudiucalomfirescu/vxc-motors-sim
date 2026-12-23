@@ -114,7 +114,7 @@ GATEWAY_FREE_RPM=15 python3 -m sim.run
 python3 -m sim.export                          # save the run and rebuild the timeline page
 ```
 
-It never pays by default: four free models are tried in order, and the next one takes over when one is busy.
+It never pays by default: several free models are tried in order, and the next one takes over when one is busy.
 OpenRouter allows 1,000 free requests a day once an account has bought credits, and 50 before that. `LLM_MODEL`
 puts a model of your choice first.
 
@@ -143,6 +143,8 @@ run of one side is above every run of the other. The policies are in [`sim/polic
 python3 -m apps.server &
 python3 -m agents.run_one tom-becker "Check your inbox and deal with what is waiting."
 ```
+
+It starts the proxy for the task, so it needs `OPENROUTER_API_KEY` like a live day.
 
 To make it your own company, edit the people in `company/personas/`, the events in `sim/day.py`, or add a tool
 with `@tool(...)` in `apps/`.

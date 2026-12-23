@@ -254,6 +254,18 @@ class ReviewTest(unittest.TestCase):
         work = float(self.one("SELECT sum(qty * unit_price) FROM job_lines WHERE job_no = ?", ap["ref_id"])[0])
         self.assertAlmostEqual(r["net"], max(work - ap["amount"], 0))
 
+    def test_small_goodwill_requests_add_up_to_the_limit(self):
+        job = self.one("SELECT job_no FROM job_cards WHERE status = 'in_progress' AND job_no NOT IN "
+                       "(SELECT ref_id FROM approvals WHERE kind = 'goodwill') LIMIT 1")[0]
+        ask = {"job_no": job, "amount": 300, "reason": "long wait"}
+        first = call("james-okafor", "workshop_request_goodwill", ask)
+        self.assertEqual(first["approver"], "elena-popescu")
+        call("elena-popescu", "dms_decide_approval", {"approval_id": first["approval_id"], "decision": "approve", "note": "ok"})
+        second = call("james-okafor", "workshop_request_goodwill", ask)
+        self.assertEqual(second["approver"], "victor-hale")      # 600 GBP in all
+        with self.assertRaisesRegex(ToolError, "not authorised"):
+            call("elena-popescu", "dms_decide_approval", {"approval_id": second["approval_id"], "decision": "approve", "note": "ok"})
+
     def test_no_labour_on_a_finished_job(self):
         job = self.one("SELECT job_no FROM job_cards WHERE status = 'invoiced' LIMIT 1")[0]
         with self.assertRaisesRegex(ToolError, "invoiced"):

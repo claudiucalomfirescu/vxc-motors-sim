@@ -145,6 +145,9 @@ class Talker:
         if error:
             return None
         self.on_event("llm_call", session=self.session)
+        if log.blocked:      # the text is the proxy's message, not something this person says
+            self.on_event("blocked", session=self.session, firewall=log.blocked, text=text[:400])
+            return None
         return re.sub(r"^\s*subject:.*\n", "", text, flags=re.I).strip().strip('"').strip()
 
 

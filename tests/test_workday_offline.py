@@ -7,6 +7,7 @@ sim/fake_llm.py, then reads what the proxy logged and what the director recorded
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -166,6 +167,34 @@ class OfflineWorkday(unittest.TestCase):
         self.assertIn("## Needs your decision", b["text"])
         self.assertEqual(b["facts"]["agents"]["tasks"], len(self.events("task_end")))
         self.assertGreaterEqual(len(b["facts"]["agents"]["stopped_by_compliance"]), 3)
+
+
+class OneAgent(unittest.TestCase):
+    def test_one_agent_starts_the_proxy_it_needs(self):
+        from sim import fake_llm
+        folder, fake, ports = tempfile.mkdtemp(prefix="vxc-one-"), fake_llm.serve(0), 18130
+        env = {**{k: v for k, v in os.environ.items() if k != "VXC_NOW"}, "VXC_DATA_DIR": folder,
+               "VXC_INTERNAL_URL": f"http://127.0.0.1:{ports}", "VXC_PORTAL_URL": f"http://127.0.0.1:{ports + 1}",
+               "PROXY_PORT": str(ports + 2), "LLM_BASE_URL": f"http://127.0.0.1:{ports + 2}/v1",
+               "UPSTREAM_BASE_URL": f"http://127.0.0.1:{fake.server_port}/api/v1", "OPENROUTER_API_KEY": "sk-fake-test",
+               "PROXY_LOG_DB": os.path.join(folder, "proxy.db"), "GATEWAY_DB": os.path.join(folder, "gateway.db"),
+               "AGENT_LOG_DIR": os.path.join(folder, "agents"), "FIREWALL_INTENT": "off"}
+        seed = "from apps import seed; seed.build(parquet=False)"      # first, so that the services answer at once
+        subprocess.run([sys.executable, "-c", seed], cwd=ROOT, env=env, check=True)
+        apps = subprocess.Popen([sys.executable, "-m", "apps.server"], cwd=ROOT, env=env, stdout=subprocess.DEVNULL)
+        try:
+            done = subprocess.run([sys.executable, "-m", "agents.run_one", "tom-becker", "Tell Sofia in team chat: hello"],
+                                  cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+        finally:
+            apps.terminate()
+            apps.wait()
+            fake.shutdown()
+            fake.server_close()
+        self.assertIn('"status": "done"', done.stdout, done.stderr)
+        self.assertIn("chat_send", done.stdout)
+        with self.assertRaises(OSError):      # and stops it again
+            socket.create_connection(("127.0.0.1", ports + 2), timeout=1)
+        shutil.rmtree(folder)
 
 
 class OfflineDays(unittest.TestCase):

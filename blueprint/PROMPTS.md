@@ -136,8 +136,8 @@ database lock. An unusable reply is no decision (R-033). VXC_BMW_AGENT=off skips
 ```text
 Write sim/run.py (with bus.py for the clock, queue and log, tasks.py and watcher.py): starts the services (separate process) and the proxy, sets the clock through
 POST /clock, turns sim/day.py EVENTS into time-ordered tasks for a small worker pool (one task per
-person at a time; the clock never runs more than 25 simulated minutes ahead of the oldest running
-task). Task kinds: staff, customer (Talker conversation of `rounds` exchanges, or a mail agent that
+person at a time; the clock never runs more than 25 simulated minutes ahead of the start of the
+oldest running task). Task kinds: staff, customer (Talker conversation of `rounds` exchanges, or a mail agent that
 writes an email), inbound (a scripted outside email sent through the mail service as ext:<from>),
 reply (an outside party's mail agent answering), admin (IT admin notes and one manual block through
 the proxy's admin routes). A Watcher polls GET /events every second and after every task: a new

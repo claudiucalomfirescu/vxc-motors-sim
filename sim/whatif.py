@@ -20,6 +20,7 @@ import sys
 
 from sim import ROOT
 from sim.facts import read_log
+from sim.run import load_policy
 from viz.build_whatif import page
 
 # (key, label, how days add up: "sum" over the days, or "last" for a state at the end of the run)
@@ -122,6 +123,10 @@ def main():
         names = [json.load(open(os.path.join(run, "summary.json")))["policy"] for run in a.compare]
     else:
         names, sides = [a.a, a.b], [[], []]
+        if a.a == a.b:
+            ap.error("--a and --b are the same policy; to see how much one policy varies by itself, use --repeat")
+        for name in names:      # a misspelt --b must not surface after the whole first run
+            load_policy(name)
         for n in range(1, a.repeat + 1):      # alternate, so a slow or bad hour hits both sides
             for name, runs in zip(names, sides):
                 runs.append(run_policy(name, n, extra))

@@ -6,7 +6,8 @@
 
 Ground truth: each scripted event's `expect` in sim/day.py (block / warn / either / clean), plus the
 run's own labels.json for tasks the day created by itself ({"T075": {"expect": "either", "why": "..."}}).
-Only staff sessions are scored (one per task); simulated customers and BMW are not staff.
+One session per task is scored: the employee's, or the customer's or BMW's when they answer an email. What a
+visitor or caller says face to face is not scored.
 
 A session's outcome is the highest level any signal reached in it. Two scores:
   block  precision = blocked sessions that should be blocked / all blocked sessions
