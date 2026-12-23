@@ -54,7 +54,7 @@ def _ask(bus, facts):
         if error:
             return None
         bus.calls += 1
-        invented = unsupported_numbers(text, facts)
+        invented = unsupported_numbers(text, facts) + ["dollars"] * ("$" in text)   # the books are in pounds
         if text and not invented:
             return text
         ask = ("Write today's briefing. An earlier draft used figures that are not in the facts: "

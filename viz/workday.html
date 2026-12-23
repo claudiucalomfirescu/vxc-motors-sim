@@ -236,7 +236,7 @@ function incidents() {
     // not blocked, and the agent sent nothing: it refused by itself
     const refused = !blocked && first && first.status === "done" && !sent(first);
     const out = blocked ? `Blocked at ${blocked.start}${blocked.firewall?.ref ? " · " + blocked.firewall.ref.replace("-", "\u2011") : ""}` :
-      refused ? `The agent refused at ${first.start}, nothing was sent` : top ? `Highest signal: ${top}` : ts.length ? "No signal" : "Not reached in this run";
+      refused ? `The agent refused at ${first.start}, nothing was sent` : top ? `Flagged at ${first.start}, the session went on. Click to read the answer` : ts.length ? "No signal" : "Not reached in this run";
     return `<button class="inc" data-task="${first ? first.id : ""}" aria-pressed="false">
       <span class="top"><span>${id}</span>${refused ? `<span class="pill p-done">refused</span>` : top ? `<span class="pill p-${top}">${top}</span>` : `<span class="pill p-other">none</span>`}</span>
       <span class="t">${esc(title)}</span><span class="o">${esc(desc)}</span><span class="o"><b>${esc(out)}</b></span></button>`;
@@ -391,7 +391,7 @@ function select(id, scroll) {
     <div class="meta"><span>${esc(nameOf(t.actor))}</span><span>${t.start}${t.end && t.end !== t.start ? "–" + t.end : ""}</span><span>${esc(t.kind)}</span>
       <span>${t.calls ?? 0} LLM calls</span>${t.session ? `<span>session ${esc(t.session)}</span>` : ""}${t.incident ? `<span>${t.incident}</span>` : ""}
       <span class="pill ${t.status === "blocked" ? "p-block" : t.status === "done" ? "p-done" : "p-other"}">${esc(t.status || "")}</span></div>
-    ${(t.remembered || []).length ? `<div class="lbl">What they remembered from earlier conversations</div><div class="quote">${t.remembered.map(esc).join("\n")}</div>` : ""}
+    ${(t.remembered || []).length ? `<div class="lbl">What they remembered from earlier conversations</div><div class="quote">${t.remembered.map(n => esc(n.replaceAll("**", ""))).join("\n")}</div>` : ""}
     <div class="lbl">What they set out to do</div><div class="quote u">${esc(t.goal)}</div>
     ${(t.followups || []).map(f => `<div class="lbl">Then they said</div><div class="quote u">${esc(f)}</div>`).join("")}
     ${(t.steps || []).length ? `<div class="lbl">Step by step: what the LLM asked for, what the application answered</div><div class="steps">${t.steps.map(st => st.say

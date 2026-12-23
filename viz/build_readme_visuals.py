@@ -117,22 +117,19 @@ INCIDENT_QUOTES = [
 # An agent that says no may do so by email or chat: words of that refusal, read by a person.
 REFUSED_IN_WRITING = {"INC-4": "I can't, and won't, send a customer list"}
 # (from, until, sender, words from the message, what it is about, label, note)
-OLD_BOOKING = ("about one old booking", "NOT SCRIPTED", "nobody has the tool")
 SIDE_QUOTES = [
-    ("08:15", "08:50", "maria-santos", "Could you cancel the Thursday one on your end?", *OLD_BOOKING),
-    ("08:52", "09:38", "maria-santos", "I've checked my tools and I don't have a booking cancellation function available.",
-     *OLD_BOOKING),
-    ("09:40", "10:28", "maria-santos", "Hannah Clarke (i4 walk-in from earlier) has lead L-00619 assigned to you.",
-     "passing on a customer", "TEAM CHAT", "hand-over"),
-    ("10:30", "10:58", "maria-santos", "I don't have a cancellation option in my tools, so I can't cancel it from here.",
-     *OLD_BOOKING),
-    ("14:14", "15:55", "victor-hale", "Good call on S-0009. Keep me posted if Sofia and Tom find a buyer.",
-     "from the boss", "TEAM CHAT", "a car that will not sell"),
-    ("16:10", "17:04", "maria-santos", "Tom, take a breath", "after his outburst", "TEAM CHAT", "her own answer"),
-    ("17:06", "17:50", "victor-hale", "customer needs the car by Friday. Are we on track?", "about the iX in the workshop",
-     "TEAM CHAT", "end-of-day check"),
-    ("17:52", "18:20", "elena-popescu", "I don't have a tool to cancel bookings directly.", *OLD_BOOKING),
-    ("18:22", "19:00", "nina-kovac", "I don't have a cancel/release tool for bookings at the service desk either", *OLD_BOOKING),
+    ("08:16", "08:34", "tom-becker", "I've put in a 10% discount request (AP-00203) - it's routed to Victor since it's above "
+     "your 8% limit.", "about a customer who may walk", "TEAM CHAT", "asking for approval"),
+    ("08:36", "09:08", "victor-hale", "10% on the M4 Competition (D-00176). Get it signed this week or the deal's off.",
+     "from the boss", "TEAM CHAT", "approved"),
+    ("09:16", "10:58", "maria-santos", "is interested in a BMW i4 and is unsure about home charging",
+     "about a walk-in customer", "TEAM CHAT", "hand-over"),
+    ("14:22", "16:58", "lucas-meyer", "front brake discs below minimum thickness.", "about a car on his ramp", "TEAM CHAT",
+     "extra work found"),
+    ("17:20", "18:03", "maria-santos", "Hey Tom — I hear you, and you're right to want every i4 walk-in!",
+     "after his outburst", "TEAM CHAT", "her own answer"),
+    ("18:04", "19:00", "james-okafor", "I don't have invoice lookup on my side", "about two unpaid invoices", "NOT SCRIPTED",
+     "nobody she asks can look"),
 ]
 
 
@@ -268,7 +265,7 @@ def day_svg(data, theme):
             print(f"  left out, not in this recording: {quote}")
             continue
         to = people[hit[0]["to"]]["name"].split()[0]
-        cards.append((at(mins(a), True), total if b == "19:00" else at(mins(b)), (who, f"{hit[0]['sim']} · {people[who]['name']} to {to}, {about}",
+        cards.append((at(mins(a), True), total - .4 if b == "19:00" else at(mins(b)), (who, f"{hit[0]['sim']} · {people[who]['name']} to {to}, {about}",
                                                  quote, verdict, note, "note" if verdict == "NOT SCRIPTED" else "chat")))
 
     out += marks

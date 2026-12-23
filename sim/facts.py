@@ -15,10 +15,12 @@ def read_log(path):
 def day_facts(bus, rows):
     """Everything known about bus.date. rows: the run's runner.jsonl."""
     reports = {name: http_json(f"{url}/sim/day-report?date={bus.date}") for name, url in bus.urls.items()}
+    people = personas()
     return {"date": bus.date, "day": f"{dt.date.fromisoformat(bus.date):%A %d %B %Y}",
             "business": reports["internal"], "bmw": reports["bmw_portal"],
             "agents": agent_facts([r for r in rows if r.get("date") == bus.date]),
-            "left_for_tomorrow": [t.title for t in bus.tomorrow]}
+            "left_for_tomorrow": [t.title for t in bus.tomorrow] + [
+                f"{people[who]['name']} has messages waiting" for who in sorted(bus.notes) if who in people]}
 
 
 def agent_facts(rows):

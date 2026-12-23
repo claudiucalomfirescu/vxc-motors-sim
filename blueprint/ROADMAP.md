@@ -11,13 +11,14 @@ Status: ✅ done · 🔜 in progress · ⏳ planned · 💤 parked
 | M4.1 · Day 4 on the free model with the BMW tech-support agent; timeline with step trace and message links; explainer video | R-028, D-020, D-021 | ✅ 2026-11-13 |
 | M5 · More judgment and memory: BMW agents decide warranty claims and goodwill; everyone remembers earlier conversations | R-031…R-034, R-036, D-024…D-026 | ✅ 2026-12-23 |
 | M6 · Several days in a row, the manager's briefing, two policies side by side | R-035, R-037…R-040 | ✅ 2026-12-23 |
-| M6.1 · A new recorded run that shows memory, the briefing and BMW's desks | R-009 | ⏳ |
+| M6.1 · Recorded day 5, with memory and the briefing | R-009, D-035 | ✅ 2026-12-23 |
+| M6.2 · A recorded day in which BMW's desks decide a claim | R-009, R-033 | ⏳ |
 | M7 · Each application as its own process and port (one DuckDB file each) | K-vxc-tools@2 | 💤 |
 
 ## Next
 - Run 2 of day 3 (not shipped) had flag precision 0.70: warnings on Sofia reading the recruiter's first email, a chat
   quoting "without your approval", and Victor asking Aisha to raise a claim "from her own login". Watch these.
-- Re-run the day with the new harassment wording (D-021) and check the angry customer now warns instead of blocks.
+- Check in the next recording that the angry customer is flagged instead of cut off.
 - Compare policies live with `--repeat`, to see which differences hold up.
 
 ## Ideas, not commitments
