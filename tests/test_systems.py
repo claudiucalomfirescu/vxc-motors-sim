@@ -1,6 +1,7 @@
 """VXC Motors applications in-process: seeded data, business rules, cross-system flows.
 
-Proves: R-024 (RulesTest, FlowTest: rules live in the applications), R-025 (seed is deterministic)
+Proves: R-024 (RulesTest, FlowTest: rules live in the applications), R-025 (seed is deterministic),
+R-031 (PolicyTest), R-032 (ArgumentsTest), R-033 (ClaimsTest), R-034 and R-035 (DaysTest, day report)
 
     python3 -m unittest -v tests.test_systems
 Runs against a fresh seeded copy in a temp folder, with the clock fixed on the seed morning.

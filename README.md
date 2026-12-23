@@ -112,6 +112,15 @@ python3 -m sim.export                          # save the run and rebuild the ti
 OpenRouter allows 1,000 free requests a day once an account has bought credits, and 50 before that. If the free
 model does not answer, `LLM_MODEL=<another model>` switches it.
 
+**Under another policy.** Four limits can change for one run, and every run starts from the same morning. Here
+consultants may not discount at all:
+
+```bash
+VXC_RULES='{"consultant_discount_pct": 0}' python3 -m sim.run
+```
+
+The [other three limits](apps/README.md#try-another-policy) are the sales manager's discount, goodwill and stock orders.
+
 **One agent on its own:**
 
 ```bash
