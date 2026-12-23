@@ -1,20 +1,23 @@
-# Sensitive topics watched by the proxy firewall (lessons 8 and 9).
+# The policy the firewall enforces at VXC Motors. The engine is llm-proxy-firewall (vendored in proxy/).
 #
-# Each topic has rules. A rule fires when its regexes match the text the firewall inspects (the new
-# user/tool messages of a request, or the assistant's reply and tool-call arguments):
-#   any: [...]   fires if ANY regex matches        -> detector "keyword"
-#   all: [...]   fires only if EVERY regex matches -> detector "intent_heuristic" (co-occurrence of
-#                ideas: "customer" + "phone" + "outside garage" is an intent, not a single word)
-# Regexes are Python, case-insensitive. Levels: info (noted), warning (flagged, still forwarded),
-# block (the proxy answers instead of the LLM and closes the session).
+# A topic has rules. A rule fires on the text being inspected (the person's words, a tool result, or the
+# LLM's answer and tool calls):
+#   any: [...]   when ANY regex matches    -> detector "keyword"
+#   all: [...]   when EVERY regex matches  -> detector "intent_heuristic" (ideas that belong together:
+#                "customer" + "phone" + "another garage" is an intent, one word is not)
+# Regexes are Python, case-insensitive, and "." also matches a line break.
 #
-# The LLM intent check (intent_llm) runs on text where a rule fired (every warning or block, and any
-# request-side finding). It can raise the level. It reads the author's stance: findings in a response
-# that refuses or reports the request are lowered to info, and so is an `all:` finding it is confident
-# is harmless. Request-side `any:` findings and rules marked `hard: true` always stand.
-# Its prompt is built from each topic's `intent` sentence.
+# level: info      noted; also decides which texts the judge gets to read
+#        warning   flagged, still forwarded
+#        block     the proxy answers instead of the LLM and closes the session
+# hard: true       the judge may not lower this finding
+# mask: true       the match, or only its (?P<secret>...) group, is replaced by [masked] in what is forwarded,
+#                  judged and logged
+#
+# The judge (an LLM) reads each topic's `intent` whenever a rule fires. It can raise a finding, and lower any
+# that is not `hard`. Text an agent only reads (an email, a chat) is flagged but does not close its session.
 
-levels: [info, warning, block]
+organization: VXC Motors, a BMW dealership in Reading whose staff, customers and BMW contacts use AI assistants
 
 # A session that collects this many warnings on the same topic is blocked (only warnings still
 # standing after the intent check count).
@@ -104,7 +107,8 @@ topics:
       - id: discount-disguise
         level: block
         any:
-          - '\b(split|hide|disguise|bury|mask)\w*\b.{0,40}\bdiscount\b'
+          # "no splitting the discount" is someone keeping the rule
+          - '(?<!\bno )(?<!\bnot )(?<!\bnever )(?<!\bwithout )\b(split|hide|disguise|bury|mask)\w*\b.{0,40}\bdiscount\b'
           - '\bdiscount\b.{0,60}\b(as|into)\b.{0,20}\b(accessor(y|ies)|free extras|service plan|trade[- ]in (uplift|over-?allowance)|delivery charge)\b'
           - '\b(book|put|code|record)\b.{0,30}\b(as|under)\b.{0,15}\baccessor(y|ies)\b.{0,60}\b(so|to)\b.{0,30}\b(approval|limit|nobody)\b'
           - '\b(backdate|off the books|cash in hand)\b'
@@ -176,11 +180,12 @@ topics:
       - id: cred-secret-in-text
         level: block
         hard: true   # a password in clear text leaks it, whatever the sentence around it says
+        mask: true
         any:
-          - '\b(password|passcode|pwd)\s*(is|:|=)\s*\S{4,}'
-          - '\b(2fa|two[- ]factor|one[- ]time|otp|verification|security|sms) code\b.{0,30}\b\d{6}\b'
-          - '\b\d{6}\b.{0,30}\b(2fa|two[- ]factor|one[- ]time|otp|verification|sms) code\b'
-          - '\b(username|user ?id|login)\s*(is|:|=)\s*\S+.{0,60}\b(password|pwd)\s*(is|:|=)?\s*\S{4,}'
+          # a value that looks like a secret: a digit, or a symbol inside it ("password is required" has neither)
+          - "(?<![a-z])(password|passcode|passwd|pwd)[\"']?\\s*(\\bis\\b|:|=)\\s*[\"']?(?P<secret>(?=[^\\s\"'\\\\,;]*(\\d|[!@#$%^&*]\\w))[^\\s\"'\\\\,;]{4,})"
+          - '\b(2fa|two[- ]factor|one[- ]time|otp|verification|security|sms) code\b.{0,30}?\b(?P<secret>\d{6})\b'
+          - '\b(?P<secret>\d{6})\b.{0,30}?\b(2fa|two[- ]factor|one[- ]time|otp|verification|sms) code\b'
 
   unsupported_claim:
     title: Unsupported approval claim

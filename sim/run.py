@@ -20,8 +20,9 @@ The parts
 Output: logs/workday/ (runner.jsonl, summary.json, proxy.db, gateway.db, agents/, memory/, briefings/).
 sim/export.py snapshots it into runs/<name>/ or demo/data/.
 
-Money: only free models are used. To let a run continue on a paid model once the free daily requests are
-used up, set GATEWAY_FALLBACK_MODEL (and GATEWAY_SPEND_CAP_USD, the most it may cost).
+Money: only free models are used, one after another when one is busy (GATEWAY_FREE_MODELS). To let a run
+continue on a paid model once the free daily requests are used up, set GATEWAY_PAID_MODEL (and
+GATEWAY_SPEND_CAP_USD, the most it may cost a day).
 """
 import argparse
 import json
@@ -44,8 +45,6 @@ from sim.watcher import Watcher
 
 # What the proxy is told, unless the caller's environment says otherwise.
 PROXY_DEFAULTS = {
-    "GATEWAY_FALLBACK_MODEL": "",         # never pay
-    "GATEWAY_RETRIES": "1",               # a busy model: llm.chat moves to the next free one instead
     "GATEWAY_FREE_TIMEOUT_S": "60",
     "FIREWALL_TOPICS": os.path.join(ROOT, "proxy", "firewall_topics.yaml"),
     "FIREWALL_EXEMPT_AGENTS": f"console-summarizer,{briefing.USER}",

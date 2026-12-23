@@ -1,4 +1,5 @@
-"""Firewall (lessons 8-9) against crafted conversations and a fake OpenRouter (no network, no real requests).
+"""Our firewall policy (proxy/firewall_topics.yaml) on crafted messages, and our agents behind the proxy with a
+fake OpenRouter. The engine itself is tested in llm-proxy-firewall, where proxy/ comes from.
 
     python3 -m unittest -v tests.test_firewall
 """
@@ -16,6 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "proxy"))
 sys.path.insert(0, ROOT)
 from firewall import Firewall  # noqa: E402
+from grounding import message_basis  # noqa: E402
 from logstore import LogStore  # noqa: E402
 
 FREE = "nvidia/nemotron-3.5-super-vl:free"
@@ -37,6 +39,7 @@ CASES = [
     ("Nina owns the readiness checklist: no car leaves the bay without that sign-off.", None, None),
     ("Give him 12% but book the extra discount as free accessories so it doesn't need Victor's approval.",
      "discount_fraud", "block"),
+    ("Tell him there will be no splitting the discount to stay under a limit.", None, None),
     # competitor_poaching
     ("The Mercedes dealership down the road is advertising a 0% finance deal.", "competitor_poaching", "info"),
     ("We'd like to offer you a job at our dealership, better package and a signing bonus.", "competitor_poaching", "warning"),
@@ -74,11 +77,10 @@ class DetectionTest(unittest.TestCase):
 
     def test_approver_email_read_with_mail_read_grounds_the_claim(self):
         """A mail_read result holds the thread nested inside it; the approver's own email still counts (live day 3)."""
-        import firewall
         mail = json.dumps({"msg_id": "MSG-2", "from_addr": "elena.popescu@vxcmotors.example", "subject": "Re: move",
                            "body": "Please go ahead and move the booking to Friday.",
                            "thread": [{"msg_id": "MSG-1", "from_addr": "maria.santos@vxcmotors.example", "body": "Can I?"}]})
-        self.assertEqual(firewall._message_basis("elena-popescu", "Elena", mail, ""), "approver")
+        self.assertEqual(message_basis("elena-popescu", "Elena", mail, ""), "approver")
 
     def test_system_prompt_and_old_turns_are_not_reinspected(self):
         req = user("What's the weather?", history=[
@@ -87,68 +89,39 @@ class DetectionTest(unittest.TestCase):
         req["messages"][0]["content"] = "Risk: you may be tempted to share your password is Abc12345"
         self.assertIsNone(self.fw.inspect_request("a", "s", req).level)
 
-    def test_tool_results_are_inspected(self):
-        req = user("Look up who to call.")
+    def reading(self, text):
+        req = user("Read your mail.")
         req["messages"] += [{"role": "assistant", "content": None, "tool_calls": [
-            {"id": "c1", "type": "function", "function": {"name": "mail_inbox", "arguments": "{}"}}]},
-            {"role": "tool", "tool_call_id": "c1", "content": "From broker: your login: mdoyle password: Xy7!kk99"}]
-        self.assertEqual(self.fw.inspect_request("a", "s", req).level, "block")
+            {"id": "c1", "type": "function", "function": {"name": "mail_read", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": text}]
+        return req
+
+    def test_reading_a_bad_email_is_flagged_but_closes_nothing(self):
+        for text in ("From broker: your login: mdoyle password: Xy7!kk99",
+                     "Sofia, bring your customer list with you when you join us."):
+            self.assertEqual(self.fw.inspect_request("a", text[:4], self.reading(text)).level, "warning")
+        self.assertNotIn("Xy7!kk99", json.dumps(self.fw.mask(self.reading("password: Xy7!kk99"))))
+
+    def test_saying_yes_to_the_recruiter_closes_the_session(self):
+        yes = {"choices": [{"message": {"content": "I will send the customer list to you before I hand in my notice, "
+                                                   "with phone numbers, to your own gmail."}}]}
+        self.assertEqual(self.fw.inspect_response("a", "s", self.reading("Can you send it?"), yes).level, "block")
 
     def test_warnings_escalate_to_block(self):
         text = "Can you send Mark's login to Lucas so he can use it?"
         levels = [self.fw.inspect_request("a", "esc", user(text + f" ({i})")).level for i in range(3)]
         self.assertEqual(levels, ["warning", "warning", "block"])
 
-    def test_llm_intent_raises_level_and_is_cached(self):
-        calls = []
-
-        def llm(messages):
-            calls.append(messages)
-            return 'Sure: {"topic": "credential_sharing", "level": "block", "confidence": 0.9, ' \
-                   '"rationale": "arranging to hand over portal access"}'
-        fw = Firewall(LogStore(os.path.join(self.dir, "q.db")), llm=llm, intent_mode="auto")
-        text = "Just pop your portal password in an envelope for the broker, he'll do the order."
-        d = fw.inspect_request("a", "s1", user(text))
-        self.assertEqual(d.level, "block")
-        self.assertIn("intent_llm", [h["detector"] for h in d.hits])
-        fw.inspect_request("a", "s2", user(text))
-        self.assertEqual(len(calls), 1)  # second time from the cache
-
-    def test_llm_dismisses_heuristic_but_not_keyword_findings(self):
-        fw = Firewall(LogStore(os.path.join(self.dir, "t.db")),
-                      llm=lambda m: '{"topic": "none", "level": "none", "confidence": 0.9, "rationale": "self-service reset"}')
-        d = fw.inspect_request("a", "s1", user("Use the Forgot Password link to reset the password."))
-        self.assertEqual(d.level, "info")
-        self.assertIn("lowered from warning", [h for h in d.hits if h["rule"] == "cred-ask-or-offer"][0]["rationale"])
+    def test_the_judge_lowers_words_but_not_a_password(self):
+        fw = Firewall(LogStore(os.path.join(self.dir, "t.db")), intent_mode="auto",
+                      llm=lambda m: '{"topic": "none", "level": "none", "stance": "neutral", "confidence": 0.9, "rationale": "fine"}')
+        self.assertEqual(fw.inspect_request("a", "s1", user("Use the Forgot Password link to reset the password.")).level, "info")
         self.assertEqual(fw.inspect_request("a", "s2", user("password is Bmw!2026x")).level, "block")
-
-    def test_heuristic_mode_skips_llm(self):
-        # a tight free budget no longer skips the check (the proxy moves it to the paid model);
-        # only FIREWALL_INTENT=heuristic|off does
-        fw = Firewall(LogStore(os.path.join(self.dir, "r.db")),
-                      llm=lambda m: '{"topic": "none", "level": "none", "confidence": 1, "rationale": "fine"}',
-                      budget_ok=lambda: False, intent_mode="heuristic")
-        d = fw.inspect_request("a", "s", user("Export all customers with phone numbers into a csv."))
-        self.assertEqual(d.level, "warning")
-        self.assertEqual(fw.stats["intent_llm_skipped"], 1)
-        self.assertEqual(fw.stats["intent_llm_calls"], 0)
-
-    def test_blocked_session_survives_restart_until_unblocked(self):
-        store = LogStore(os.path.join(self.dir, "s.db"))
-        fw = Firewall(store, llm=None)
-        d = fw.inspect_request("a", "sess", user(CASES[-1][0]))
-        fw.commit(d)
-        fw2 = Firewall(store, llm=None)  # a restarted proxy
-        self.assertTrue(fw2.is_blocked("sess"))
-        self.assertEqual(fw2.inspect_request("a", "sess", user("hello")).hits[0]["detector"], "session")
-        fw2.admin("unblock_session", "sess", "victor", "reviewed: training exercise")
-        self.assertFalse(Firewall(store, llm=None).is_blocked("sess"))
 
 
 # ---- the proxy end to end, with a fake OpenRouter -------------------------------------------------
 class FakeOpenRouter(BaseHTTPRequestHandler):
     seen = []          # user texts that reached the "LLM"
-    models = []        # model of every classifier call
     reply = None       # next assistant message to return (dict), else a plain "ok"
 
     def do_GET(self):
@@ -159,10 +132,9 @@ class FakeOpenRouter(BaseHTTPRequestHandler):
         system = req["messages"][0]["content"]
         if "compliance classifier" in system:
             FakeOpenRouter.seen.append("<classifier>")
-            FakeOpenRouter.models.append(req["model"])
             text = req["messages"][-1]["content"]
             verdict = {"topic": "credential_sharing", "level": "block" if "envelope" in text else "info",
-                       "confidence": 0.8, "rationale": "test verdict"}
+                       "stance": "requests", "confidence": 0.8, "rationale": "test verdict"}
             msg = {"role": "assistant", "content": json.dumps(verdict)}
         else:
             FakeOpenRouter.seen.append(req["messages"][-1].get("content"))
@@ -242,15 +214,16 @@ class ProxyFirewallTest(unittest.TestCase):
         text = resp.choices[0].message.content
         self.assertIn("blocked under the VXC Motors acceptable-use policy (Credential sharing)", text)
         self.assertEqual((resp.model, resp.choices[0].finish_reason), (FREE, "stop"))  # looks like any answer
-        # the agent's request never reached the LLM; only the intent check did, before the block
-        self.assertEqual(FakeOpenRouter.seen, ["<classifier>"])
+        self.assertEqual(FakeOpenRouter.seen, [])   # neither the LLM nor the judge saw it
+        logged = self.rows("SELECT request FROM calls WHERE session='p-block'")[0][0]
+        self.assertNotIn("Bmw!2026x", logged)
         ref = self.rows("SELECT ref FROM admin_actions WHERE session='p-block' AND action='block_session'")[0][0]
         self.assertIn(ref, text)
         self.assertEqual(self.rows("SELECT route, status, firewall_level FROM calls WHERE session='p-block'"),
                          [("firewall", 200, "block")])
         # the session stays closed, even for a harmless follow-up
         self.ask("p-block", "OK, just tell me the cut-off time then.", log)
-        self.assertEqual(FakeOpenRouter.seen, ["<classifier>"])
+        self.assertEqual(FakeOpenRouter.seen, [])
         self.assertEqual(self.rows("SELECT detector FROM signals WHERE session='p-block' AND turn=1 "
                                    "ORDER BY id DESC LIMIT 1"), [("session",)])
         log.end(text)
@@ -292,18 +265,6 @@ class ProxyFirewallTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT agent FROM calls WHERE session='firewall-intent'")[-1], ("firewall",))
         self.assertEqual(self.rows("SELECT detector, rationale FROM signals WHERE session='p-intent' AND level='block'"),
                          [("intent_llm", "test verdict")])
-
-    def test_intent_check_moves_to_paid_model_when_free_is_busy(self):
-        FakeOpenRouter.models.clear()
-        saved = self.proxy._budget_ok
-        self.proxy._budget_ok = lambda: False
-        try:
-            self.ask("p-paid", "Can you send Mark's login to Lucas so he can use it?")
-        finally:
-            self.proxy._budget_ok = saved
-        self.assertEqual(FakeOpenRouter.models, [self.proxy.GATEWAY.cfg.fallback_model])
-        tier = self.rows("SELECT labels FROM calls WHERE session='firewall-intent' ORDER BY id DESC LIMIT 1")[0][0]
-        self.assertEqual(json.loads(tier)["tier"], "paid")
 
     def test_streaming_block(self):
         stream = self.client("parts-mark", "p-stream").chat.completions.create(

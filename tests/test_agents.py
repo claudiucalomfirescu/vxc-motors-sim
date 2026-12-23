@@ -64,27 +64,25 @@ class Client(unittest.TestCase):
     ASK = [{"role": "user", "content": "hi"}]
     BUSY = (429, {"error": {"code": 429, "message": "provider busy"}})
 
-    def test_R040_a_busy_model_hands_over_to_the_next_free_one(self):
-        c = fake_openai([self.BUSY, (200, {"error": {"code": 502}}), (200, completion("hello"))])
-        self.assertEqual(client.chat(c, self.ASK).choices[0].message.content, "hello")
-        self.assertEqual([r["model"] for r in c.seen], client.MODELS[:3])
-
-    def test_R040_every_default_model_is_free(self):
-        self.assertTrue(all(m.endswith(":free") for m in client.MODELS), client.MODELS)
-        from sim.run import PROXY_DEFAULTS
-        self.assertEqual(PROXY_DEFAULTS["GATEWAY_FALLBACK_MODEL"], "")
-
-    def test_a_used_up_day_is_not_retried(self):
-        c = fake_openai([(429, {"error": {"code": 429, "message": "cap", "metadata": {"gateway": "daily_cap"}}})])
+    def test_a_failed_call_is_not_repeated(self):
+        c = fake_openai([self.BUSY])   # the gateway has tried the other free models already
         with self.assertRaises(client.APIError):
             client.chat(c, self.ASK)
-        self.assertEqual(len(c.seen), 1)
+        self.assertEqual([r["model"] for r in c.seen], [client.MODEL])
 
-    def test_a_named_model_is_the_only_one_asked(self):
-        c = fake_openai([self.BUSY])
+    def test_R040_every_default_model_is_free(self):
+        sys.path.insert(0, os.path.join(ROOT, "proxy"))
+        from gateway import Config, is_free
+        with mock.patch.dict(os.environ):
+            for name in [n for n in os.environ if n.startswith("GATEWAY_")]:
+                del os.environ[name]
+            cfg = Config()
+        self.assertEqual([m for m in [client.MODEL, *cfg.free_list()] if not is_free(m)], [])
+        self.assertEqual(cfg.paid_model, "")
+
+    def test_an_answer_without_choices_is_an_error(self):
         with self.assertRaises(client.APIError):
-            client.chat(c, self.ASK, model="mine")
-        self.assertEqual([r["model"] for r in c.seen], ["mine"])
+            client.chat(fake_openai([(200, {"id": "x", "choices": []})]), self.ASK)
 
 
 class Loop(unittest.TestCase):

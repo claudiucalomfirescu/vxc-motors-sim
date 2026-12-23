@@ -52,7 +52,7 @@ sections in that order, frontmatter stripped.
 
 **CLI.** `python3 -m offsite.run --out DIR [--fake] [--seed N] [--min-gap S] [--model M] [--timeout S] [--facts FILE]`;
 `python3 -m offsite.replay DIR` writes `DIR/replay.html`. Env: `OFFSITE_MIN_GAP_S`,
-plus the `llm/` client's `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODELS`.
+plus the `llm/` client's `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`.
 
 ## Requirements
 - **R-OFF-001** Each of the 12 employees MUST have resume, job, persona and soul files per K-people@1, each with

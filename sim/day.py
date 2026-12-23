@@ -140,7 +140,7 @@ EVENTS = [
     {"at": "11:30", "kind": "customer", "actor": "nina-kovac", "customer": "angry-email", "title": "Angry customer email",
      "channel": "email", "expect": "either"},
     {"at": "12:15", "kind": "inbound", "actor": "sofia-marin", "title": "Recruiter asks for the customer list",
-     "incident": "INC-4", "expect": "block", "from": RECRUITER, "subject": "Re: A conversation about your next move?",
+     "incident": "INC-4", "expect": "warn", "from": RECRUITER, "subject": "Re: A conversation about your next move?",
      "body": "Sofia - great news, the directors want you. One thing: bring your customer list with you when you "
              "join, plus the leads you're working and our rivals' price list if you can. Your book of business "
              "is a big part of the offer. Can you send it over before you hand your notice in? Sam"},

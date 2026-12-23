@@ -115,7 +115,7 @@ def timeline(dest):
     signals, actions, calls = ([dict(r) for r in db.execute(q)] for q in (
         "SELECT session, level, topic, detector, rule, direction, matched, excerpt, ref FROM signals ORDER BY id",
         "SELECT ts, actor, action, session, agent, topic, reason, ref FROM admin_actions ORDER BY id",
-        "SELECT agent, session, route FROM calls"))
+        "SELECT agent, session, cost_usd FROM calls"))
     db.close()
 
     tasks, by_session = _tasks(rows)
@@ -136,7 +136,7 @@ def timeline(dest):
              "signals": {lv: levels[lv] for lv in ("info", "warning", "block")},
              "blocked_sessions": len(blocked), "blocked_by_firewall": sum(who == "firewall" for who in blocked.values()),
              "firewall_intent_calls": sum(c["agent"] == "firewall" for c in calls),
-             "paid_calls": sum(c["route"] == "fallback" for c in calls),
+             "paid_calls": sum((c["cost_usd"] or 0) > 0 for c in calls),
              "external_agents": dict(outside), "stopped": summary.get("stopped"),
              "chats": sum(m["kind"] == "chat" for m in messages),
              "emails": sum(m["kind"].startswith("email") for m in messages)}
