@@ -161,8 +161,12 @@ def send(method, url, body, headers, timeout=300):
     """
     deadline = time.monotonic() + timeout
     try:
-        r = urllib.request.urlopen(urllib.request.Request(url, data=body or None, headers=headers, method=method),
-                                   timeout=timeout)
+        try:
+            r = urllib.request.urlopen(urllib.request.Request(url, data=body or None, headers=headers, method=method),
+                                       timeout=timeout)
+        except urllib.error.HTTPError as e:   # the provider's own errors are passed on as they are
+            with e:
+                return Reply(e.code, list(e.headers.items()), e.read())
         if "text/event-stream" in (r.headers.get("Content-Type") or ""):
             return _open_stream(r, deadline)
         with r:
@@ -172,9 +176,6 @@ def send(method, url, body, headers, timeout=300):
                 if time.monotonic() > deadline:
                     raise TimeoutError
             return Reply(r.status, r.getheaders(), b"".join(parts))
-    except urllib.error.HTTPError as e:   # the provider's own errors are passed on as they are
-        with e:
-            return Reply(e.code, list(e.headers.items()), e.read())
     except (OSError, http.client.HTTPException) as e:
         if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError):
             return error_reply(504, f"provider did not answer within {timeout:.0f}s", "timeout")

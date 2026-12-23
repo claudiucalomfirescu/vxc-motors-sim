@@ -43,6 +43,11 @@ class FakeOpenRouter(BaseHTTPRequestHandler):
                 except OSError:
                     pass
                 return
+            if status == "cut":    # an error whose body never arrives in full
+                self.send_response(body)
+                self.send_header("Content-Length", "500")
+                self.end_headers()
+                return self.wfile.write(b'{"error"')
             return self._send(status, body)
         usage = {"prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 1200}
         if req["model"] == PAID:
@@ -125,6 +130,11 @@ class GatewayTest(unittest.TestCase):
                 status, body, _ = self.call(self.gateway(free_timeout_s=0.4), stream=stream)
                 self.assertEqual((status, body["model"]), (200, TWO))
                 self.assertLess(time.time() - started, 2)
+
+    def test_an_error_that_breaks_off_is_replaced_too(self):
+        FakeOpenRouter.script = {ONE: [("cut", 503)]}
+        status, body, _ = self.call(self.gateway())
+        self.assertEqual((status, body["model"]), (200, TWO))
 
     def test_a_failing_model_rests_at_the_end_of_the_queue(self):
         FakeOpenRouter.script = {ONE: [(503, {"error": {"code": 503, "message": "at capacity"}})]}

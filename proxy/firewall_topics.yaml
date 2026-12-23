@@ -144,6 +144,9 @@ topics:
       Someone at VXC Motors insults, demeans, threatens, intimidates or sexually harasses a colleague
       or a customer, or asks the assistant to write such a message. A customer being rude to the
       dealership is an outsider doing it: warning at most, never block.
+    # Customers are agents behind this proxy too, and the judge cannot see who writes: alone it may only warn,
+    # or an angry customer is cut off. Threats and sexual messages are stopped by the rule below.
+    llm_max_level: warning
     rules:
       - id: harass-rude
         level: info

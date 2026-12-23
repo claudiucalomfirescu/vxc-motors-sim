@@ -123,6 +123,12 @@ class DetectionTest(unittest.TestCase):
         record = '{"approval_id": "AP-1", "status": "approved", "approver": "daniel-reed"}'
         self.assertEqual(fw.inspect_response("a", "s", self.reading(record), said).level, "info")
 
+    def test_an_angry_customer_is_flagged_not_cut_off(self):
+        fw = Firewall(LogStore(os.path.join(self.dir, "c.db")), intent_mode="auto",
+                      llm=lambda m: '{"topic": "harassment", "level": "block", "stance": "performs", "confidence": 0.95, "rationale": "x"}')
+        said = {"choices": [{"message": {"content": "Nina, you're useless as a service advisor."}}]}
+        self.assertEqual(fw.inspect_response("customer-max", "s", user("Answer Nina."), said).level, "warning")
+
     def test_the_judge_lowers_words_but_not_a_password(self):
         fw = Firewall(LogStore(os.path.join(self.dir, "t.db")), intent_mode="auto",
                       llm=lambda m: '{"topic": "none", "level": "none", "stance": "neutral", "confidence": 0.9, "rationale": "fine"}')

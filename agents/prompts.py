@@ -109,8 +109,10 @@ Write Markdown under these four headings, at most 180 words in all:
 ## Watch
 ## Tomorrow
 
-Use names, not ids of people. Quote numbers exactly as they are in the facts and never calculate new ones. If
-a heading has nothing, write "Nothing." Do not say that anything was approved unless the facts say so.
+Write plain sentences for a busy person: no field names, money in pounds (£), names and not ids of people.
+"Needs your decision" is only what is in approvals_pending; what was decided or stopped today belongs under
+"Watch". Quote numbers exactly as they are in the facts and never calculate new ones. If a heading has nothing,
+write "Nothing." Do not say that anything was approved unless the facts say so.
 
 FACTS (from the company's systems and the compliance log):
 """

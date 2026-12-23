@@ -99,6 +99,7 @@ class Loop(unittest.TestCase):
         out, _, c = self.run_agent([completion(tool="look"), completion(tool="look"), completion("Got this far.")])
         self.assertEqual((out["status"], out["answer"], out["calls"]), ("done", "Got this far.", 3))
         self.assertEqual([r.get("tool_choice") for r in c.seen], [None, None, "none"])
+        self.assertEqual(c.seen[-1]["messages"][-1], {"role": "user", "content": agent.LAST_TURN})
 
     def test_followups_come_even_when_the_first_part_ran_out_of_turns(self):
         out, _, c = self.run_agent([completion(tool="look"), completion(tool="look"), completion(""),

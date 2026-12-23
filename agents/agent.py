@@ -24,6 +24,7 @@ from apps.common import external_actor, personas
 from llm import MODEL, AgentLog, chat, make_client
 
 TOOL_RESULT_MAX = 4000
+LAST_TURN = "(That was the last tool call for now. Say in words what you did and what is still open.)"
 
 
 def _no_event(kind, **data):
@@ -33,7 +34,7 @@ def _no_event(kind, **data):
 class Agent:
     """One person working one task: a fresh LLM session, up to max_turns model calls per user turn."""
 
-    def __init__(self, user, dept, system, tool_actor, labels=None, max_turns=8, on_event=None, remembered=()):
+    def __init__(self, user, dept, system, tool_actor, labels=None, max_turns=10, on_event=None, remembered=()):
         self.user, self.dept, self.system, self.tool_actor = user, dept, system, tool_actor
         self.labels, self.max_turns = labels or {}, max_turns
         self.on_event = on_event or _no_event       # the simulation's hook (counting, timeline)
@@ -70,8 +71,11 @@ class Agent:
         """Model calls and tool calls until the LLM answers in words. Sets out["status"]."""
         out["status"] = "done"
         for turn in range(1, self.max_turns + 1):
-            # The last call may not ask for more tools: the agent has to say where it got to.
+            # The last call may not ask for more tools: the agent has to say where it got to. It must be told,
+            # or a model that was planning another tool call answers with nothing.
             limit = {"tool_choice": "none"} if turn == self.max_turns and self.tools.specs else {}
+            if limit:
+                self.messages.append({"role": "user", "content": LAST_TURN})
             try:
                 resp = chat(self.client, self.messages, tools=self.tools.specs, log=self.log, **limit)
             except APIError as e:

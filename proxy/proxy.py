@@ -337,10 +337,17 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve():
+    try:
+        server = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError as e:
+        sys.exit(f"cannot listen on {HOST}:{PORT}: {e.strerror}. Set PROXY_PORT to use another port.")
     print(f"proxy listening on http://{HOST}:{PORT}/v1 -> {UPSTREAM}  logging={'on -> ' + LOG_DB if LOGGING else 'off'}  "
           f"gateway={'on, cache=' + GATEWAY.cfg.cache if GATEWAY else 'off'}  "
           f"firewall={'on, intent=' + FIREWALL.intent_mode if FIREWALL else 'off'}", flush=True)
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":
