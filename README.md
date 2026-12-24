@@ -162,8 +162,7 @@ Clone the repo to open these pages in a browser.
 | [<img src="explainers/shots/dealership.jpg" alt="Bird's-eye view of the 3D dealership">](viz/dealership/index.html)<br>**[3D dealership](viz/dealership/index.html)**: walk around and meet the staff | [<img src="explainers/shots/offsite.png" alt="The off-site chat replay with thirteen people around a table">](offsite/README.md)<br>**[The all-staff off-site](offsite/README.md)**: 13 agents in one group chat for a day |
 | [<img src="explainers/shots/org-chart.png" alt="Organisation chart with portraits">](company/org_chart.html)<br>**[Org chart](company/org_chart.html)**: every persona, and the three risky ones | [<img src="explainers/shots/data-model.png" alt="Interactive data model of the two databases">](viz/data-model.html)<br>**[Data model](viz/data-model.html)**: the tables, and which tools touch them |
 
-The [interactive explainer](explainers/index.html) ([published copy](https://claude.ai/artifact/8wC8ce5VHxeCewFyGd2izD))
-steps through four stories, one call at a time.
+The [interactive explainer](explainers/index.html) steps through four stories, one call at a time.
 
 **Works well with** [llm-proxy-log](https://github.com/claudiucalomfirescu/llm-proxy-log) (logging),
 [llm-proxy-firewall](https://github.com/claudiucalomfirescu/llm-proxy-firewall) (the proxy used here) and
