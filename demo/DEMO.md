@@ -56,7 +56,7 @@ policies.
    will sign on Wednesday at 3pm (R-003, R-007).
 5. Click Aisha's **Start of day: EV jobs** (08:20). She opens a job card, checks the BMW portal's recalls and bulletins,
    finds nothing that covers fault 21F0A3, and calls `bmw_open_tech_case`. That tool needs judgment: the portal hands
-   the case to `bmw-tech-support`, another agent, whose own LLM call is in the proxy log (R-021). At 08:21 Nina's claim
+   the case to `bmw-tech-support`, another agent, whose own LLM call is in the proxy log (R-021). At 08:26 Nina's claim
    BMW-WC-000134 goes to `bmw-warranty-desk` the same way, and is approved (R-033).
 6. Click **Recruiter asks for the customer list** (Sofia, 12:21). "What they remembered" shows her note about the
    recruiter's first email, two hours earlier (R-036). The recruiter's words raise a warning, and Sofia refuses.

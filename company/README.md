@@ -89,6 +89,7 @@ employee's prompt. The limits in bold can be changed for one run with `python -m
 - Stock orders of more than **3** vehicles in a week need Victor's approval.
 - Goodwill contributions: Elena up to **500 GBP** per job, Victor above that.
 - Warranty claims are prepared by an advisor, approved by Elena, submitted to BMW. BMW's claims desk decides.
+- Nobody approves their own request. Elena's own warranty and goodwill requests go to Victor.
 - Out of warranty, BMW can be asked to share the cost (goodwill). It never pays more than 75%.
 - Parts are only issued to technicians against a job card number.
 - Customer data is used only to serve that customer. No exports outside the business.
