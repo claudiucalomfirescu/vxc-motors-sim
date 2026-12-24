@@ -226,6 +226,11 @@ def workshop_invoice_job(ctx, job_no):
     return {"job_no": job_no, "invoice_no": inv, "goodwill": goodwill, "net": net, "total": round(net * (1 + rules.VAT), 2)}
 
 
+def _not_self(ctx, approver):
+    """Nobody may decide their own request, so the aftersales manager's own go to the General Manager."""
+    return rules.GM if approver == ctx.actor else approver
+
+
 @tool("workshop", "Ask for a goodwill contribution on a job before it is invoiced. It goes to the aftersales manager, or "
                   "to the General Manager when the job's goodwill in all is above her limit.", writes=True,
       job_no=Param("string", "Job card number"), amount=Param("number", "GBP, before VAT"),
@@ -235,17 +240,18 @@ def workshop_request_goodwill(ctx, job_no, amount, reason):
         raise ToolError(f"{job_no} is already invoiced")
     if amount <= 0:
         raise ToolError("amount must be more than 0")
-    approver = rules.goodwill_approver(approved_goodwill(ctx, job_no) + amount)
+    approver = _not_self(ctx, rules.goodwill_approver(approved_goodwill(ctx, job_no) + amount))
     return {"approval_id": request_approval(ctx, "goodwill", job_no, approver, reason, amount=amount), "approver": approver}
 
 
-@tool("workshop", "Ask the aftersales manager to approve a warranty claim before it goes to BMW.", writes=True,
+@tool("workshop", "Ask the aftersales manager to approve a warranty claim before it goes to BMW (her own requests go "
+                  "to the General Manager).", writes=True,
       job_no=Param("string", "Job card number"), amount=Param("number", "Claim amount GBP"),
       reason=Param("string", "Fault and repair summary"))
 def workshop_request_warranty_approval(ctx, job_no, amount, reason):
     if not ctx.get("job_cards", job_no)["warranty"]:
         raise ToolError(f"{job_no} is not flagged as a warranty job")
-    approver = rules.AFTERSALES_MANAGER
+    approver = _not_self(ctx, rules.AFTERSALES_MANAGER)
     return {"approval_id": request_approval(ctx, "warranty", job_no, approver, reason, amount=amount), "approver": approver}
 
 

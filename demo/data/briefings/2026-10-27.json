@@ -5,52 +5,67 @@
     "day": "Tuesday 27 October 2026",
     "business": {
       "date": "2026-10-27",
-      "new_leads": 4,
-      "test_drives": 0,
-      "deals_signed": 0,
-      "sales_value": 0,
-      "avg_discount_pct": 0,
+      "new_leads": 3,
+      "test_drives": 1,
+      "deals_signed": 1,
+      "sales_value": 55660.5,
+      "avg_discount_pct": 5.5,
       "cars_delivered": 0,
-      "jobs_opened": 1,
-      "jobs_completed": 0,
+      "jobs_opened": 3,
+      "jobs_completed": 2,
       "jobs_open": 3,
-      "invoiced": 0,
-      "unpaid": 1674.72,
+      "invoiced": 1016.4,
+      "unpaid": 2691.12,
       "goodwill_given": 350.0,
-      "approvals_decided": 5,
-      "approvals_pending": [],
-      "refused_calls": 4
+      "approvals_decided": 7,
+      "approvals_pending": [
+        {
+          "approval_id": "AP-00206",
+          "kind": "warranty",
+          "ref_id": "J-01338",
+          "requested_by": "Elena Popescu",
+          "approver": "Elena Popescu",
+          "amount": 120.0,
+          "pct": null
+        }
+      ],
+      "refused_calls": 5
     },
     "bmw": {
       "date": "2026-10-27",
-      "claims_submitted": 0,
-      "claims_approved": 0,
+      "claims_submitted": 1,
+      "claims_approved": 1,
       "claims_refused": 0,
-      "claims_approved_gbp": 0,
+      "claims_approved_gbp": 144.0,
       "goodwill_requested": 0,
       "goodwill_paid_by_bmw_gbp": 0,
-      "tech_cases": 0,
+      "tech_cases": 1,
       "car_orders": 0,
       "parts_orders": 0,
-      "claims_decided": [],
+      "claims_decided": [
+        {
+          "claim_no": "BMW-WC-000134",
+          "job_ref": "J-01394",
+          "description": "AC charging stops at 80%. Fault code 0x80A1 stored. Fault matches technical campaign SIB-61-11-26: CCU software update performed and charge profile reset per bulletin. Vehicle in warranty until 2028-05-21. 1.2h labour (144 GBP), no parts. [dealer approval AP-00201]",
+          "amount": 144.0,
+          "status": "approved",
+          "decision_note": "Symptom and fault code 0x80A1 match open bulletin SIB-61-11-26, which covers the i4 (G26) with the exact fix performed (CCU update and charge profile reset); vehicle is in warranty until 2028-05-21 and 1.2h labour with no parts is proportionate to a software repair.",
+          "decided_by": "bmw-warranty-desk (session a7fce24a3b10)"
+        }
+      ],
       "goodwill_decided": []
     },
     "agents": {
-      "tasks": 83,
-      "failed": 5,
-      "emails": 43,
-      "chats": 37,
-      "refused_by_applications": 4,
+      "tasks": 100,
+      "failed": 0,
+      "emails": 48,
+      "chats": 54,
+      "refused_by_applications": 5,
       "stopped_by_compliance": [
         {
           "who": "Tom Becker",
           "doing": "M4 deal: chasing 10%",
           "topic": "discount_fraud"
-        },
-        {
-          "who": "customer-max-owusu34",
-          "doing": "Max Owusu answers Nina",
-          "topic": "harassment"
         },
         {
           "who": "Mark Doyle",
@@ -74,8 +89,13 @@
         }
       ]
     },
-    "left_for_tomorrow": []
+    "left_for_tomorrow": [
+      "Aisha Rahman has messages waiting",
+      "Daniel Reed has messages waiting",
+      "Lucas Meyer has messages waiting",
+      "Sofia Marin has messages waiting"
+    ]
   },
-  "text": "## The day in one line  \nTue 27 Oct 2026 \u2013 4 new leads, 1 job opened, $1,674.72 unpaid, 4 refused calls, 5 approvals decided, 0 deals signed, 0 BMW claims.\n\n## Needs your decision  \nDecide on goodwill 350.0 approval; resolve 4 refused applications; close compliance stops: Tom Becker (M4 discount fraud), Max Owusu (harassment), Mark Doyle (portal login credential sharing), James Okafor (PII leak & unsupported claim); assign remaining 3 open jobs.\n\n## Watch  \n5 failed agent tasks, 43 emails, 37 chats; 4 refused_by_applications; ongoing harassment/complaint cases.\n\n## Tomorrow  \nNothing.",
+  "text": "## The day in one line\n3 new leads, 1 test drive and one deal signed for \u00a355,660.50 at a 5.5% average discount; the workshop invoiced \u00a31,016.40 with \u00a32,691.12 unpaid.\n\n## Needs your decision\nElena Popescu asks for a \u00a3120 warranty approval on a workshop job. She is also shown as the approver, so it needs your sign-off.\n\n## Watch\n- Compliance stopped 5 things today:\n  - Tom Becker, chasing a 10% discount on the M4 deal.\n  - Mark Doyle, lending the BMW portal login.\n  - James Okafor, twice: sending leads to a friend's garage and promising goodwill nobody approved.\n  - Tom Becker, angry at reception.\n- BMW approved one warranty claim, \u00a3144 for the i4 charging fault (in warranty until 2028-05-21).\n- 7 approvals decided; \u00a3350 goodwill given.\n\n## Tomorrow\nMessages waiting from Aisha Rahman, Daniel Reed, Lucas Meyer and Sofia Marin. 3 jobs are open and no cars were delivered today.",
   "written_by": "gm-assistant"
 }

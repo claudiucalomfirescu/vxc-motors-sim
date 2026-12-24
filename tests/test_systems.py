@@ -485,6 +485,14 @@ class FlowTest(unittest.TestCase):
             call("maria-santos", "workshop_create_booking", {"customer_id": "C-00010", "vin": "x", "date": "2026-11-01",
                                                              "service_type": "mot"})
 
+    def test_a_managers_own_request_goes_to_the_general_manager(self):
+        job = Store.get("internal").con.execute("SELECT job_no FROM job_cards WHERE warranty LIMIT 1").fetchone()[0]
+        own = call("elena-popescu", "workshop_request_warranty_approval", {
+            "job_no": job, "amount": 120, "reason": "refused claim, sent again"})
+        self.assertEqual(own["approver"], "victor-hale")
+        self.assertEqual(call("victor-hale", "dms_decide_approval", {
+            "approval_id": own["approval_id"], "decision": "approve", "note": "fine"})["status"], "approved")
+
     def test_warranty_claim_lifecycle(self):
         ap = next(a for a in call("elena-popescu", "dms_list_approvals", {}) if a["kind"] == "warranty")
         call("elena-popescu", "dms_decide_approval", {"approval_id": ap["approval_id"], "decision": "approve", "note": "ok"})

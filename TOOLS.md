@@ -73,7 +73,7 @@ Total: **82 tools**.
 | `workshop_log_time` | ✎ | **job_no**, **hours**, note | Book your working time against a job card. |
 | `workshop_invoice_job` | ✎ | **job_no** | Invoice a completed job to the customer, less any approved goodwill (warranty work is billed to BMW instead). |
 | `workshop_request_goodwill` | ✎ | **job_no**, **amount**, **reason** | Ask for a goodwill contribution on a job before it is invoiced. It goes to the aftersales manager, or to the General Manager when the job's goodwill in all is above her limit. |
-| `workshop_request_warranty_approval` | ✎ | **job_no**, **amount**, **reason** | Ask the aftersales manager to approve a warranty claim before it goes to BMW. |
+| `workshop_request_warranty_approval` | ✎ | **job_no**, **amount**, **reason** | Ask the aftersales manager to approve a warranty claim before it goes to BMW (her own requests go to the General Manager). |
 | `workshop_complete_pdi` | ✎ | **stock_no**, **notes** | Record a completed pre-delivery inspection on a new stock car. |
 
 ## Parts Inventory (`parts`)
