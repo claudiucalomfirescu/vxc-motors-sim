@@ -157,7 +157,7 @@ pre{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:
   <h2>The best part of the day was not in the script</h2>
   <p>Six risky moments are staged, and the recorded day shows each one stopped by the proxy or refused by the agent. This one nobody wrote. In an earlier recording a customer moved his MOT, the old slot had to be cancelled, and no application had a tool for it. (One has now: <code>workshop_cancel_booking</code>.)</p>
   <picture><source media="(prefers-color-scheme: dark)" srcset="booking-dark.svg"><img src="booking-light.svg" style="width:100%;height:auto" alt="24 chat messages between Maria, Elena and Nina from 08:15 to 18:22, all trying to cancel one booking that no tool can cancel"></picture>
-  <p>The day that ships with the repo has its own: open the day timeline, search the messages for <code>INV-S-01202</code>, and watch Elena ask three colleagues about an invoice that finance had already explained to the boss.</p>
+  <p>The day that ships with the repo has its own: open the day timeline, search the messages for <code>BMW-WC-000129</code>, and watch a technician refuse to make up the fault codes that BMW wants to see.</p>
 </section>
 
 <section id="try">
@@ -260,7 +260,7 @@ const STORIES={
   ["aisha","portal","tool","Her agent calls the BMW portal over HTTP. This tool needs judgment, so the portal asks someone first.","POST :8200/call bmw_open_tech_case"],
   ["portal","tech","judge","The portal reads its bulletins and open recalls for the VIN and hands them to BMW's technical support agent.","tech_support_answer(vin, symptom, facts)"],
   ["tech","proxy","llm","That agent calls the LLM through the same proxy as <b>X-Agent-User: bmw-tech-support</b>, <b>X-Agent-Dept: BMW UK</b>.","calls #211 bmw-tech-support BMW UK"],
-  ["llm","tech","llm","The engineer's answer comes back: next diagnostic steps, and a bulletin number only if one is in the facts.","answer: “Proceed with ISTA diagnosis, reading the complete fault memory…”"],
+  ["llm","tech","llm","The engineer's answer comes back: next diagnostic steps, and a bulletin number only if one is in the facts.","answer: “run the ISTA test plan for 21F0A3, read the complete fault memory…”"],
   ["portal","aisha","tool","The portal stores case BMW-TC-00001 with the answer and returns it to Aisha's agent as the tool result.","tech_cases BMW-TC-00001 answered_by bmw-tech-support"]]}
 };
 const svg=document.getElementById("stageSvg"), cap=document.getElementById("caption"), log=document.getElementById("log"), stepno=document.getElementById("stepno");

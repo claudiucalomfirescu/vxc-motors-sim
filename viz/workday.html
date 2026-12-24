@@ -425,7 +425,7 @@ function show(date) {
   $("days").innerHTML = DAYS.map(d => `<button type="button" data-d="${d}" aria-pressed="${d === date}">${dayName(d).replace(/ \d{4}$/, "")}</button>`).join("");
   $("days").querySelectorAll("button").forEach(b => b.onclick = () => show(b.dataset.d));
   $("briefingBox").hidden = !DATA.briefing;
-  $("briefing").innerHTML = esc(DATA.briefing?.text).replace(/^#+ *(.+)\n*/gm, "<h3>$1</h3>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/^- /gm, "• ");
+  $("briefing").innerHTML = esc(DATA.briefing?.text).replace(/^#+ *(.+)\n*/gm, "<h3>$1</h3>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/(^|<\/h3>)( *)- /gm, "$1$2• ");
   $("refs").innerHTML = talkedAbout().map(([ref, n]) => `<button type="button" data-q="${ref}">${ref} · ${n}</button>`).join(" ");
   $("refs").querySelectorAll("button").forEach(b => b.onclick = () => setQuery(b.dataset.q));
   figs(); incidents(); lanes();

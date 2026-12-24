@@ -12,13 +12,12 @@ Status: ✅ done · 🔜 in progress · ⏳ planned · 💤 parked
 | M5 · More judgment and memory: BMW agents decide warranty claims and goodwill; everyone remembers earlier conversations | R-031…R-034, R-036, D-024…D-026 | ✅ 2026-12-23 |
 | M6 · Several days in a row, the manager's briefing, two policies side by side | R-035, R-037…R-040 | ✅ 2026-12-23 |
 | M6.1 · Recorded day 5, with memory and the briefing | R-009, D-035 | ✅ 2026-12-23 |
-| M6.2 · A recorded day in which BMW's desks decide a claim | R-009, R-033 | ⏳ |
+| M6.2 · Recorded day 6: BMW's desks decide a claim and answer a case | R-009, R-033, D-038 | ✅ 2026-12-24 |
 | M7 · Each application as its own process and port (one DuckDB file each) | K-vxc-tools@2 | 💤 |
 
 ## Next
 - Run 2 of day 3 (not shipped) had flag precision 0.70: warnings on Sofia reading the recruiter's first email, a chat
   quoting "without your approval", and Victor asking Aisha to raise a claim "from her own login". Watch these.
-- Check in the next recording that the angry customer is flagged instead of cut off.
 - Compare policies live with `--repeat`, to see which differences hold up.
 
 ## Ideas, not commitments
